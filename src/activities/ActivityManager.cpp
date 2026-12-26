@@ -171,6 +171,7 @@ void ActivityManager::loop() {
       return;
     }
 
+#if FREEINK_CAP_FRONTLIGHT
     // Tap-first control-center entry: a tap on the status-bar band of the
     // top-level tab screens opens it, mirroring the top-edge swipe (which some
     // panels' etched glass makes unreliable). The reader keeps its clean page
@@ -190,6 +191,7 @@ void ActivityManager::loop() {
       pushActivity(std::make_unique<FrontlightPanelActivity>(renderer, mappedInput));
       return;
     }
+#endif
 
     // Note: do not hold a lock here, the loop() method must be responsible for acquire one if needed
     currentActivity->loop();

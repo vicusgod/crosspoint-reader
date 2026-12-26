@@ -6,8 +6,9 @@
 #include <array>
 
 #include "HyphenationCommon.h"
-#include "generated/hyph-de.trie.h"
 #include "generated/hyph-en.trie.h"
+#if !defined(FREEINK_DEVICE_METALIO_EINK4)
+#include "generated/hyph-de.trie.h"
 #include "generated/hyph-es.trie.h"
 #include "generated/hyph-fi.trie.h"
 #include "generated/hyph-fr.trie.h"
@@ -17,11 +18,13 @@
 #include "generated/hyph-ru.trie.h"
 #include "generated/hyph-sv.trie.h"
 #include "generated/hyph-uk.trie.h"
+#endif
 
 namespace {
 
 // English hyphenation patterns (3/3 minimum prefix/suffix length)
 LanguageHyphenator englishHyphenator(en_patterns, isLatinLetter, 3, 3);
+#if !defined(FREEINK_DEVICE_METALIO_EINK4)
 LanguageHyphenator frenchHyphenator(fr_patterns, isLatinLetter);
 LanguageHyphenator germanHyphenator(de_patterns, isLatinLetter);
 LanguageHyphenator russianHyphenator(ru_patterns, isCyrillicLetter);
@@ -49,6 +52,15 @@ const EntryArray& entries() {
                                        {"portuguese", "pt", &portugueseHyphenator}}};
   return kEntries;
 }
+#else
+// metalio_eink4 compact build: English trie only (saves ~317 KiB Flash .rodata).
+using EntryArray = std::array<LanguageEntry, 1>;
+
+const EntryArray& entries() {
+  static const EntryArray kEntries = {{{"english", "en", &englishHyphenator}}};
+  return kEntries;
+}
+#endif
 
 }  // namespace
 
