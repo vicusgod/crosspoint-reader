@@ -31,7 +31,7 @@
 #include "OpdsServerStore.h"
 #include "RecentBooksStore.h"
 #if FREEINK_DEVICE_METALIO_EINK4
-#include "activities/reader/AiSheetActivity.h"
+#include "activities/ai/AiChatActivity.h"
 #include "activities/stats/ReadingStatsActivity.h"
 #endif
 #include "clippings/ClippingsManager.h"
@@ -886,9 +886,9 @@ void HomeActivity::handleBeenderLoop() {
         activityManager.goToSettings(SettingsSection::General);
         break;
       case 14: {
-        auto ai = makeUniqueNoThrow<AiSheetActivity>(renderer, mappedInput, "", [] { activityManager.popActivity(); });
+        auto ai = makeUniqueNoThrow<AiChatActivity>(renderer, mappedInput, [] { activityManager.popActivity(); });
         if (!ai) {
-          LOG_ERR("HOME", "OOM: AiSheetActivity");
+          LOG_ERR("HOME", "OOM: AiChatActivity");
           break;
         }
         activityManager.pushActivity(std::move(ai));
