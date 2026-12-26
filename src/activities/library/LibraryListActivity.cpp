@@ -26,6 +26,11 @@
 #include "components/icons/search32.h"
 #include "fontIds.h"
 #include "util/BookCacheUtils.h"
+#if FREEINK_DEVICE_METALIO_EINK4
+#include <FsHelpers.h>
+
+#include "util/BookProgress.h"
+#endif
 
 namespace fui = freeink::ui;
 
@@ -70,6 +75,51 @@ const char* tabLabelFor(const int tab) {
   if (tab == AUTHOR_TAB) return tr(STR_LIBRARY_TAB_AUTHOR);
   return tr(STR_LIBRARY_TAB_RECENT);
 }
+
+#if FREEINK_DEVICE_METALIO_EINK4
+namespace beender_lib {
+constexpr int kMarginX = 16;
+constexpr int kHeaderY = 14;
+constexpr int kHeaderH = 52;
+constexpr int kHeaderRadius = 8;
+constexpr int kTabY = 80;
+constexpr int kTabH = 40;
+constexpr int kTabGap = 10;
+constexpr int kListY = 134;
+constexpr int kRowH = 108;
+constexpr int kRowGap = 10;
+constexpr int kRowsPerPage = 5;
+constexpr int kFooterY = 738;
+constexpr int kFooterH = 48;
+constexpr int kFooterBtnW = 96;
+constexpr int kDotSpacing = 12;
+
+void drawDotGridBackground(const GfxRenderer& renderer, int pageW, int pageH) {
+  for (int y = 6; y < pageH; y += kDotSpacing) {
+    for (int x = 6; x < pageW; x += kDotSpacing) {
+      renderer.drawPixel(x, y, true);
+    }
+  }
+}
+
+void drawStickerCard(const GfxRenderer& renderer, int x, int y, int w, int h, int radius, bool selected = false) {
+  if (selected) {
+    renderer.fillRoundedRect(x, y, w, h, radius, Color::Black);
+    return;
+  }
+  renderer.fillRoundedRect(x + 3, y + 3, w, h, radius, Color::Black);
+  renderer.fillRoundedRect(x, y, w, h, radius, Color::White);
+  renderer.drawRoundedRect(x, y, w, h, 2, radius, true);
+}
+
+const char* formatBadgeForPath(const std::string& nameOrPath) {
+  if (FsHelpers::hasEpubExtension(nameOrPath)) return "EPUB";
+  if (FsHelpers::hasXtcExtension(nameOrPath)) return "XTC";
+  if (FsHelpers::hasTxtExtension(nameOrPath)) return "TXT";
+  return "BOOK";
+}
+}  // namespace beender_lib
+#endif
 
 }  // namespace
 
@@ -767,6 +817,10 @@ bool LibraryListActivity::handleCustomInput() {
     return true;
   }
 
+#if FREEINK_DEVICE_METALIO_EINK4
+  if (handleBeenderTouch()) return true;
+#endif
+
   return false;
 }
 
@@ -1056,8 +1110,321 @@ void LibraryListActivity::drawHoldHelp() const {
 // included) whenever it is up, mirroring the FileBrowser pattern.
 void LibraryListActivity::render(RenderLock&& lock) {
   if (optionPopup.processRender(renderer, mappedInput)) return;
+#if FREEINK_DEVICE_METALIO_EINK4
+  renderBeenderLibrary();
+  return;
+#endif
   UiTabListActivity::render(std::move(lock));
 }
+
+#if FREEINK_DEVICE_METALIO_EINK4
+bool LibraryListActivity::handleBeenderTouch() {
+  using namespace beender_lib;
+  const int pageWidth = renderer.getScreenWidth();
+  const int contentW = pageWidth - 2 * kMarginX;
+  auto& nav = activeNav();
+
+  // Header left (< Back)
+  int col = -1;
+  auto hit = mappedInput.colTouch(col, kMarginX, 110, 1, kHeaderY, kHeaderY + kHeaderH, 110);
+  if (hit != MappedInputManager::RowTouch::None) {
+    if (hit != MappedInputManager::RowTouch::Down) handleBackAction();
+    return true;
+  }
+
+  // Header right (Search when not degraded)
+  if (!degraded) {
+    hit = mappedInput.colTouch(col, pageWidth - kMarginX - 110, 110, 1, kHeaderY, kHeaderY + kHeaderH, 110);
+    if (hit != MappedInputManager::RowTouch::None) {
+      if (hit != MappedInputManager::RowTouch::Down) openSearch();
+      return true;
+    }
+  }
+
+  // Tab strip (Recent | Title | Author)
+  if (!degraded) {
+    const int tabW = (contentW - (TAB_SLOTS - 1) * kTabGap) / TAB_SLOTS;
+    const int tabStartX = kMarginX + (contentW - (TAB_SLOTS * tabW + (TAB_SLOTS - 1) * kTabGap)) / 2;
+    hit = mappedInput.colTouch(col, tabStartX, tabW + kTabGap, TAB_SLOTS, kTabY, kTabY + kTabH, tabW);
+    if (hit != MappedInputManager::RowTouch::None) {
+      if (hit != MappedInputManager::RowTouch::Down) selectTab(col, true);
+      return true;
+    }
+  }
+
+  const int count = listCount();
+  if (count == 0) {
+    // Empty-state "Rebuild Index" pill
+    hit = mappedInput.colTouch(col, kMarginX + 120, contentW - 240, 1, 326, 368, contentW - 240);
+    if (hit != MappedInputManager::RowTouch::None) {
+      if (hit != MappedInputManager::RowTouch::Down) promptRebuildIndex();
+      return true;
+    }
+    return false;
+  }
+
+  // Book row cards
+  const int top = std::max(0, std::min(nav.top, std::max(0, count - 1)));
+  int row = -1;
+  const auto rowHit = mappedInput.rowTouch(row, kListY, kRowH + kRowGap, kRowsPerPage, kMarginX, kMarginX + contentW,
+                                           kRowH);
+  if (rowHit != MappedInputManager::RowTouch::None) {
+    const int entry = top + row;
+    if (entry < count) {
+      if (rowHit != MappedInputManager::RowTouch::Down) {
+        nav.selected = entry + 1;
+        activateIndex(entry);
+      }
+      return true;
+    }
+  }
+
+  // Pagination footer (< Prev | Next >)
+  hit = mappedInput.colTouch(col, kMarginX, kFooterBtnW, 1, kFooterY, kFooterY + kFooterH, kFooterBtnW);
+  if (hit != MappedInputManager::RowTouch::None) {
+    if (hit != MappedInputManager::RowTouch::Down && top > 0) {
+      nav.top = std::max(0, top - kRowsPerPage);
+      nav.selected = nav.top + 1;
+      requestUpdate();
+    }
+    return true;
+  }
+  hit = mappedInput.colTouch(col, kMarginX + contentW - kFooterBtnW, kFooterBtnW, 1, kFooterY, kFooterY + kFooterH,
+                             kFooterBtnW);
+  if (hit != MappedInputManager::RowTouch::None) {
+    if (hit != MappedInputManager::RowTouch::Down && top + kRowsPerPage < count) {
+      nav.top = top + kRowsPerPage;
+      nav.selected = nav.top + 1;
+      requestUpdate();
+    }
+    return true;
+  }
+
+  return false;
+}
+
+void LibraryListActivity::renderBeenderLibrary() {
+  using namespace beender_lib;
+  const int pageWidth = renderer.getScreenWidth();
+  const int pageHeight = renderer.getScreenHeight();
+  const int contentW = pageWidth - 2 * kMarginX;
+  const int smallH = renderer.getLineHeight(SMALL_FONT_ID);
+  const int ui10H = renderer.getLineHeight(UI_10_FONT_ID);
+  const int ui12H = renderer.getLineHeight(UI_12_FONT_ID);
+
+  renderer.clearScreen();
+  drawDotGridBackground(renderer, pageWidth, pageHeight);
+
+  // --- 1. Solid BLACK rounded top header (< Back | library | count) ---
+  renderer.fillRoundedRect(kMarginX, kHeaderY, contentW, kHeaderH, kHeaderRadius, Color::Black);
+  const int hdrStatusY = kHeaderY + (kHeaderH - ui10H) / 2;
+  renderer.drawText(UI_10_FONT_ID, kMarginX + 16, hdrStatusY, "< Back", false, EpdFontFamily::BOLD);
+
+  const std::string titleStr = renderer.truncatedText(UI_12_FONT_ID, query.empty() ? "library" : headerTitle(), 210);
+  const int titleW = renderer.getTextWidth(UI_12_FONT_ID, titleStr.c_str(), EpdFontFamily::BOLD);
+  renderer.drawText(UI_12_FONT_ID, (pageWidth - titleW) / 2, kHeaderY + (kHeaderH - ui12H) / 2, titleStr.c_str(),
+                    false, EpdFontFamily::BOLD);
+
+  const int count = listCount();
+  char countBuf[24];
+  if (!degraded && query.empty()) {
+    snprintf(countBuf, sizeof(countBuf), "Search");
+  } else {
+    snprintf(countBuf, sizeof(countBuf), "%d", count);
+  }
+  const int countW = renderer.getTextWidth(UI_10_FONT_ID, countBuf, EpdFontFamily::BOLD);
+  renderer.drawText(UI_10_FONT_ID, kMarginX + contentW - 16 - countW, hdrStatusY, countBuf, false, EpdFontFamily::BOLD);
+
+  // --- 2. Tab / Filter Pills (Recent | Title | Author) ---
+  if (!degraded) {
+    const int tabW = (contentW - (TAB_SLOTS - 1) * kTabGap) / TAB_SLOTS;
+    const int tabStartX = kMarginX + (contentW - (TAB_SLOTS * tabW + (TAB_SLOTS - 1) * kTabGap)) / 2;
+    for (int t = 0; t < TAB_SLOTS; ++t) {
+      const int tx = tabStartX + t * (tabW + kTabGap);
+      const bool active = (t == activeTab());
+      if (active) {
+        renderer.fillRoundedRect(tx, kTabY, tabW, kTabH, 8, Color::Black);
+      } else {
+        renderer.fillRoundedRect(tx + 2, kTabY + 2, tabW, kTabH, 8, Color::Black);
+        renderer.fillRoundedRect(tx, kTabY, tabW, kTabH, 8, Color::White);
+        renderer.drawRoundedRect(tx, kTabY, tabW, kTabH, 2, 8, true);
+      }
+      char tabBuf[32];
+      if (active) {
+        snprintf(tabBuf, sizeof(tabBuf), "%s %s", tabLabel(t), isDescending(sortOrder) ? "v" : "^");
+      } else {
+        snprintf(tabBuf, sizeof(tabBuf), "%s", tabLabel(t));
+      }
+      const int lw = renderer.getTextWidth(SMALL_FONT_ID, tabBuf, EpdFontFamily::BOLD);
+      renderer.drawText(SMALL_FONT_ID, tx + (tabW - lw) / 2, kTabY + (kTabH - smallH) / 2, tabBuf, !active,
+                        EpdFontFamily::BOLD);
+    }
+  }
+
+  // --- 3. Book Row Sticker Cards or Honest Empty State ---
+  auto& nav = activeNav();
+  if (count <= 0) {
+    constexpr int emptyY = 180;
+    constexpr int emptyH = 220;
+    drawStickerCard(renderer, kMarginX, emptyY, contentW, emptyH, 10, false);
+
+    // Hairline mini book icon
+    const int bx = pageWidth / 2 - 14;
+    const int by = emptyY + 34;
+    renderer.drawRect(bx, by, 28, 38, 2, true);
+    renderer.drawLine(bx + 7, by, bx + 7, by + 37, 1, true);
+    renderer.drawLine(bx + 12, by + 12, bx + 22, by + 12, 1, true);
+    renderer.drawLine(bx + 12, by + 18, bx + 20, by + 18, 1, true);
+
+    const char* msg = filterFailed ? "Search unavailable."
+                                   : (!query.empty() ? "No matching books." : "Library is empty.");
+    const int msgW = renderer.getTextWidth(UI_12_FONT_ID, msg, EpdFontFamily::BOLD);
+    renderer.drawText(UI_12_FONT_ID, (pageWidth - msgW) / 2, emptyY + 88, msg, true, EpdFontFamily::BOLD);
+
+    const char* sub = !query.empty() ? "Tap < Back to clear your search." : "Add EPUB, TXT, or XTC books to SD.";
+    const int subW = renderer.getTextWidth(SMALL_FONT_ID, sub, EpdFontFamily::REGULAR);
+    renderer.drawText(SMALL_FONT_ID, (pageWidth - subW) / 2, emptyY + 120, sub, true, EpdFontFamily::REGULAR);
+
+    // Tappable Rebuild Index pill
+    const int pillW = 160;
+    const int pillH = 38;
+    const int pillX = (pageWidth - pillW) / 2;
+    const int pillY = emptyY + 150;
+    renderer.fillRoundedRect(pillX, pillY, pillW, pillH, 6, Color::Black);
+    const char* btn = "Rebuild Index";
+    const int btnW = renderer.getTextWidth(SMALL_FONT_ID, btn, EpdFontFamily::BOLD);
+    renderer.drawText(SMALL_FONT_ID, pillX + (pillW - btnW) / 2, pillY + (pillH - smallH) / 2, btn, false,
+                      EpdFontFamily::BOLD);
+  } else {
+    // Keep viewport synced with active selection when navigating by buttons.
+    const int selEntry = tabsFocused() ? -1 : selectedEntry();
+    if (selEntry >= 0) {
+      if (selEntry < nav.top) nav.top = selEntry;
+      if (selEntry >= nav.top + kRowsPerPage) nav.top = selEntry - kRowsPerPage + 1;
+    }
+    const int maxTop = std::max(0, ((count - 1) / kRowsPerPage) * kRowsPerPage);
+    if (nav.top > maxTop) nav.top = maxTop;
+    if (nav.top < 0) nav.top = 0;
+
+    std::string title;
+    std::string author;
+    std::string fileName;
+    for (int i = 0; i < kRowsPerPage; ++i) {
+      const int entry = nav.top + i;
+      if (entry >= count) break;
+      const int ry = kListY + i * (kRowH + kRowGap);
+      const bool selected = (!tabsFocused() && entry == selEntry);
+      const bool fg = !selected;
+
+      drawStickerCard(renderer, kMarginX, ry, contentW, kRowH, 8, selected);
+
+      title.clear();
+      author.clear();
+      fileName.clear();
+      int progress = -1;
+      if (groupsCollapsed) {
+        const int bookEntry = groupStarts[entry];
+        if (isAuthorSort(sortOrder)) {
+          rowTextFor(bookEntry, title, author, &fileName);
+          formatAuthorHeading(author, title);
+        } else {
+          formatInitialHeading(titleInitialFor(bookEntry), title);
+        }
+        author.clear();
+      } else {
+        rowTextFor(entry, title, author, &fileName);
+        // Resolve real book progress for visible rows only.
+        std::string fullPath;
+        if (entry < pinnedCount()) {
+          const RecentBook* book = storeBook(entry);
+          if (book) fullPath = book->path;
+        } else if (index.isOpen()) {
+          const uint16_t ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(rowFor(entry)));
+          library::ClixRecord rec{};
+          if (ordinal != 0xFFFF && index.readRecord(ordinal, rec)) index.readPath(rec, fullPath);
+        }
+        if (!fullPath.empty()) progress = loadBookProgress(fullPath);
+      }
+
+      // Left format badge (mini book silhouette)
+      const int badgeX = kMarginX + 14;
+      const int badgeY = ry + (kRowH - 64) / 2;
+      const int badgeW = 46;
+      const int badgeH = 64;
+      renderer.drawRect(badgeX, badgeY, badgeW, badgeH, 1, fg);
+      renderer.drawLine(badgeX + 7, badgeY, badgeX + 7, badgeY + badgeH - 1, 1, fg);
+      const char* fmt = groupsCollapsed ? "GRP" : formatBadgeForPath(fileName);
+      const int fmtW = renderer.getTextWidth(SMALL_FONT_ID, fmt, EpdFontFamily::BOLD);
+      renderer.drawText(SMALL_FONT_ID, badgeX + 7 + ((badgeW - 7) - fmtW) / 2, badgeY + (badgeH - smallH) / 2, fmt, fg,
+                        EpdFontFamily::BOLD);
+
+      // Text column
+      const int textX = badgeX + badgeW + 14;
+      const int textW = (kMarginX + contentW - 14) - textX;
+      const auto titleLines = renderer.wrappedText(UI_10_FONT_ID, title.c_str(), textW, 2, EpdFontFamily::BOLD);
+      int ty = ry + 14;
+      for (const auto& line : titleLines) {
+        renderer.drawText(UI_10_FONT_ID, textX, ty, line.c_str(), fg, EpdFontFamily::BOLD);
+        ty += ui10H;
+      }
+      if (!author.empty()) {
+        const auto authStr = renderer.truncatedText(SMALL_FONT_ID, author.c_str(), textW);
+        renderer.drawText(SMALL_FONT_ID, textX, ty + 2, authStr.c_str(), fg, EpdFontFamily::REGULAR);
+      }
+
+      // Real progress bar when book has recorded reading progress
+      if (progress >= 0) {
+        const int pct = std::min(100, std::max(0, progress));
+        char pBuf[10];
+        snprintf(pBuf, sizeof(pBuf), "%d%%", pct);
+        const int pW = renderer.getTextWidth(SMALL_FONT_ID, pBuf, EpdFontFamily::BOLD);
+        const int barY = ry + kRowH - 18;
+        const int barW = textW - pW - 10;
+        renderer.drawRect(textX, barY, barW, 8, 1, fg);
+        const int fillW = (barW - 2) * pct / 100;
+        if (fillW > 0) renderer.fillRect(textX + 1, barY + 1, fillW, 6, fg);
+        renderer.drawText(SMALL_FONT_ID, textX + barW + 10, barY + 4 - smallH / 2, pBuf, fg, EpdFontFamily::BOLD);
+      }
+    }
+  }
+
+  // --- 4. Pagination Footer (< Prev | page/total | Next >) ---
+  const int curPage = count > 0 ? (nav.top / kRowsPerPage) + 1 : 0;
+  const int totalPages = count > 0 ? (count + kRowsPerPage - 1) / kRowsPerPage : 0;
+  const bool hasPrev = nav.top > 0;
+  const bool hasNext = (nav.top + kRowsPerPage) < count;
+
+  // Prev pill
+  renderer.fillRoundedRect(kMarginX, kFooterY, kFooterBtnW, kFooterH, 8, Color::White);
+  renderer.drawRoundedRect(kMarginX, kFooterY, kFooterBtnW, kFooterH, hasPrev ? 2 : 1, 8, true);
+  const char* prevLabel = hasPrev ? "< Prev" : "- -";
+  const int prevW = renderer.getTextWidth(SMALL_FONT_ID, prevLabel, EpdFontFamily::BOLD);
+  renderer.drawText(SMALL_FONT_ID, kMarginX + (kFooterBtnW - prevW) / 2, kFooterY + (kFooterH - smallH) / 2, prevLabel,
+                    true, EpdFontFamily::BOLD);
+
+  // Next pill
+  const int nextX = kMarginX + contentW - kFooterBtnW;
+  renderer.fillRoundedRect(nextX, kFooterY, kFooterBtnW, kFooterH, 8, Color::White);
+  renderer.drawRoundedRect(nextX, kFooterY, kFooterBtnW, kFooterH, hasNext ? 2 : 1, 8, true);
+  const char* nextLabel = hasNext ? "Next >" : "- -";
+  const int nextW = renderer.getTextWidth(SMALL_FONT_ID, nextLabel, EpdFontFamily::BOLD);
+  renderer.drawText(SMALL_FONT_ID, nextX + (kFooterBtnW - nextW) / 2, kFooterY + (kFooterH - smallH) / 2, nextLabel,
+                    true, EpdFontFamily::BOLD);
+
+  // Center readout pill
+  char pageBuf[32];
+  if (count > 0) {
+    snprintf(pageBuf, sizeof(pageBuf), "%d / %d  (%d)", curPage, totalPages, count);
+  } else {
+    snprintf(pageBuf, sizeof(pageBuf), "0 books");
+  }
+  const int pageW = renderer.getTextWidth(SMALL_FONT_ID, pageBuf, EpdFontFamily::BOLD);
+  renderer.drawText(SMALL_FONT_ID, (pageWidth - pageW) / 2, kFooterY + (kFooterH - smallH) / 2, pageBuf, true,
+                    EpdFontFamily::BOLD);
+
+  renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+}
+#endif
 
 void LibraryListActivity::drawFooter() {
   drawPositionReadout();

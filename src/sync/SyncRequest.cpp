@@ -9,6 +9,8 @@
 
 #include <cstring>
 
+#include "network/TlsTrust.h"
+
 SyncRequest::SyncRequest() {
 #if defined(CONFIG_IDF_TARGET_ESP32C3) && CONFIG_IDF_TARGET_ESP32C3
   buffer = reinterpret_cast<char*>(buildscratch::claim(BUFFER_SIZE));
@@ -16,7 +18,14 @@ SyncRequest::SyncRequest() {
   buffer = makeUniqueNoThrow<char[]>(BUFFER_SIZE).release();
 #endif
   http = makeUniqueNoThrow<freeink::SecureHttpClient>();
-  if (http) http->setInsecure();
+  if (http) {
+    if (!TlsTrust::isClockValid()) {
+      LOG_ERR("TLS", "System clock unset (year < %d); sync HTTPS verification may fail",
+              TlsTrust::MIN_VALID_YEAR);
+    }
+    size_t caLen = 0;
+    http->setCACert(TlsTrust::pem(caLen));
+  }
 }
 
 SyncRequest::~SyncRequest() {

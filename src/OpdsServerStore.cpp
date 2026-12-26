@@ -1,10 +1,42 @@
 #include "OpdsServerStore.h"
 
+#if defined(FREEINK_DEVICE_METALIO_EINK4)
+#include <HalStorage.h>
+#endif
 #include <Logging.h>
 #include <ObfuscationUtils.h>
 
 #include <algorithm>
 #include <cstring>
+
+#if defined(FREEINK_DEVICE_METALIO_EINK4)
+bool OpdsServerStore::loadFromFile() {
+  const bool loaded = PersistableStore<OpdsServerStore>::loadFromFile();
+  // Idempotent first-run seed: only when the store file does not exist yet.
+  // If a persisted file exists (even with servers: [] after user deletion)
+  // or fails to parse, never overwrite it.
+  bool seeded = false;
+  if (!loaded && !Storage.exists(getFilePath())) {
+    std::lock_guard<std::mutex> lock(storeMutex);
+    if (servers.empty()) {
+      OpdsServer preset;
+      preset.name = DEFAULT_PRESET_NAME;
+      preset.url = DEFAULT_PRESET_URL;
+      servers.push_back(std::move(preset));
+      seeded = true;
+    }
+  }
+  if (seeded) {
+    if (saveToFile()) {
+      LOG_INF("OPS", "Seeded default OPDS preset: %s", DEFAULT_PRESET_URL);
+    } else {
+      LOG_ERR("OPS", "Failed to persist default OPDS preset: %s", DEFAULT_PRESET_URL);
+    }
+    return true;
+  }
+  return loaded;
+}
+#endif
 
 void OpdsServerStore::toJson(JsonDocument& doc) const {
   JsonArray arr = doc["servers"].to<JsonArray>();

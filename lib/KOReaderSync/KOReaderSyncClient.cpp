@@ -9,6 +9,7 @@
 
 #include "KOReaderCredentialStore.h"
 #include "KOReaderXPath.h"
+#include "../../src/network/TlsTrust.h"
 
 int KOReaderSyncClient::lastHttpCode = 0;
 
@@ -22,6 +23,15 @@ constexpr char DEVICE_NAME[] = "CrossPoint";
 // guarantee that a handshake will fit.
 constexpr uint32_t MIN_FREE_FOR_TLS = 35000;
 constexpr uint32_t MIN_BLOCK_FOR_TLS = 20000;
+
+// Apply the embedded root CA trust store and warn if the RTC/system clock is unset.
+void applyTlsTrust(freeink::SecureHttpClient& http) {
+  if (!TlsTrust::isClockValid()) {
+    LOG_ERR("KOSync", "System clock unset (year < %d); HTTPS verification may fail", TlsTrust::MIN_VALID_YEAR);
+  }
+  size_t caLen = 0;
+  http.setCACert(TlsTrust::pem(caLen));
+}
 
 // Apply the shared KOSync auth headers after begin(). x-auth-* is the native
 // KOSync scheme; Basic auth is added for Calibre-Web-Automated compatibility.
@@ -66,7 +76,7 @@ KOReaderSyncClient::Error KOReaderSyncClient::authenticate() {
   if (insufficientHeap()) return LOW_MEMORY;
 
   freeink::SecureHttpClient http;
-  http.setInsecure();
+  applyTlsTrust(http);
   if (!http.begin(url)) {
     LOG_ERR("KOSync", "Bad URL: %s", url.c_str());
     return NETWORK_ERROR;
@@ -106,7 +116,7 @@ KOReaderSyncClient::Error KOReaderSyncClient::createUser() {
   serializeJson(doc, body);
 
   freeink::SecureHttpClient http;
-  http.setInsecure();
+  applyTlsTrust(http);
   if (!http.begin(url)) {
     LOG_ERR("KOSync", "Bad URL: %s", url.c_str());
     return NETWORK_ERROR;
@@ -140,7 +150,7 @@ KOReaderSyncClient::Error KOReaderSyncClient::getProgress(const std::string& doc
   if (insufficientHeap()) return LOW_MEMORY;
 
   freeink::SecureHttpClient http;
-  http.setInsecure();
+  applyTlsTrust(http);
   if (!http.begin(url)) {
     LOG_ERR("KOSync", "Bad URL: %s", url.c_str());
     return NETWORK_ERROR;
@@ -276,7 +286,7 @@ KOReaderSyncClient::Error KOReaderSyncClient::updateProgress(const KOReaderProgr
   LOG_DBG("KOSync", "Request body: %s", body.c_str());
 
   freeink::SecureHttpClient http;
-  http.setInsecure();
+  applyTlsTrust(http);
   if (!http.begin(url)) {
     LOG_ERR("KOSync", "Bad URL: %s", url.c_str());
     return NETWORK_ERROR;

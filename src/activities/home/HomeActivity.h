@@ -79,6 +79,16 @@ class HomeActivity final : public Activity {
   void onFileTransferOpen();
   void onOpdsBrowserOpen();
   void onPluginsOpen();
+  void onClippingsOpen();
+#if FREEINK_DEVICE_METALIO_EINK4
+  int appPage = 0;
+  uint32_t statsReadDayMask = 0;
+  int statsStreakDays = 0;
+  int statsTodayMinutes = 0;
+  void onStatsOpen();
+  void handleBeenderLoop();
+  void renderBeenderHome();
+#endif
 
   int getMenuItemCount() const;
   bool storeCoverBuffer();    // Store frame buffer for cover image

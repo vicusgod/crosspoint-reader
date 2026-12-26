@@ -43,6 +43,7 @@
 #include "CrossPointSettings.h"
 #include "FontInstaller.h"
 #include "OpdsServerStore.h"
+#include "TlsTrust.h"
 #include "ProtectedPaths.h"
 #include "SdCardFontSystem.h"
 #include "SettingsList.h"
@@ -2545,10 +2546,11 @@ void CrossPointWebServer::handleFetch() {
   };
   const auto configureClient = [](freeink::SecureHttpClient& http) {
     http.setUserAgent("CrossPoint");
-    // The SecureNet transport ships no CA bundle, so peer verification always
-    // fails (wolfSSL -188); skip it like HttpDownloader does. Traffic stays
-    // TLS-encrypted, just unauthenticated — matching the prior library-lending flow.
-    http.setInsecure();
+    if (!TlsTrust::isClockValid()) {
+      LOG_ERR("TLS", "System clock unset (year < %d); fetch HTTPS verification may fail", TlsTrust::MIN_VALID_YEAR);
+    }
+    size_t caLen = 0;
+    http.setCACert(TlsTrust::pem(caLen));
     // Some delivery servers assemble books on the fly and can stall mid-body
     // while packaging; the default 15s no-data timeout truncates those downloads.
     http.setTimeout(60000);

@@ -42,6 +42,11 @@ class OpdsServerStore : public PersistableStore<OpdsServerStore> {
 
  public:
   static const char* getFilePath() { return "/.crosspoint/opds.json"; }
+#if defined(FREEINK_DEVICE_METALIO_EINK4)
+  static constexpr const char* DEFAULT_PRESET_NAME = "Metalio AI Feed";
+  static constexpr const char* DEFAULT_PRESET_URL = "https://metalio-ai-feed.pages.dev/opds.xml";
+  bool loadFromFile();
+#endif
   void toJson(JsonDocument& doc) const;
   bool fromJson(JsonVariantConst doc);
 

@@ -25,6 +25,9 @@ class OpdsBookBrowserActivity final : public CatalogActivity {
 
   void onEnter() override;
   void onExit() override;
+#if FREEINK_DEVICE_METALIO_EINK4
+  void render(RenderLock&& lock) override;
+#endif
 
  private:
   // Subclass actions after the base's ACTION_SEARCH/ACTION_CANCEL.

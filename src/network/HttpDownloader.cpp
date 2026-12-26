@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 
+#include "TlsTrust.h"
 #include "WifiPowerSaveGuard.h"
 
 extern "C" void wolfSSL_Arduino_Serial_Print(const char* const msg) { LOG_DBG("WOLFSSL", "%s", msg); }
@@ -28,7 +29,12 @@ constexpr size_t MAX_RESPONSE_BYTES = 4096;
 
 void applyCommonClientSetup(freeink::SecureHttpClient& http) {
   http.setTimeout(HTTP_TIMEOUT_MS);
-  http.setInsecure();
+  if (!TlsTrust::isClockValid()) {
+    LOG_ERR("TLS", "System clock unset (year < %d); HTTPS certificate verification may fail",
+            TlsTrust::MIN_VALID_YEAR);
+  }
+  size_t caLen = 0;
+  http.setCACert(TlsTrust::pem(caLen));
   // setUserAgent replaces SecureHttpClient's built-in UA; addHeader would
   // append a second User-Agent header, which strict servers reject (aiohttp
   // answers 400 "Duplicate 'User-Agent' header found").

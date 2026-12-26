@@ -31,7 +31,9 @@ constexpr int16_t kScrubGap = 12;     // air between the buttons and the track
 // Tool row: a 24px glyph centred in each slot, the active slot in an outline
 // pill. The whole slot is the tap target; the row height sets its size.
 constexpr int16_t kToolRowH = 80;
+#if !defined(FREEINK_DEVICE_METALIO_EINK4)
 constexpr int16_t kToolPillInset = 10;
+#endif
 constexpr int kToolCount = 3;
 // Bottom sheet height for the panels. ListNav fits whole rows in the remaining
 // list area; any spare pixels stay between the list and the switcher.
@@ -102,7 +104,9 @@ void ReaderToolbarUi::screenFn(UiScreen& screen, void* user) {
 // slot is registered as one tap target, so the row stays light (no filled
 // tiles, no labels -- the glyphs carry the meaning).
 void ReaderToolbarUi::buildToolRow(UiScreen& screen, const fui::LayoutAnchor anchor, const int16_t sideInset) {
+#if !defined(FREEINK_DEVICE_METALIO_EINK4)
   const auto& tokens = screen.theme();
+#endif
   const fui::BitmapRef icons[kToolCount] = {fui::bitmapFromIcon(icon_reader_contents_24),
                                             fui::bitmapFromIcon(icon_reader_text_24),
                                             fui::bitmapFromIcon(icon_reader_more_24)};
@@ -112,18 +116,40 @@ void ReaderToolbarUi::buildToolRow(UiScreen& screen, const fui::LayoutAnchor anc
   // the toolbar for a panel.
   const fui::Rect row = screen.take(anchor, kToolRowH).inset(fui::Insets{0, sideInset, 0, sideInset});
   const int16_t slotW = static_cast<int16_t>(row.width / kToolCount);
+#if !defined(FREEINK_DEVICE_METALIO_EINK4)
   // Theme radius as-is (the frontlight panel pattern); the fill clamps to
   // the shape's own height so round themes cannot overshoot.
   const uint8_t pillRadius = tokens.controlRadius;
+#endif
   for (int i = 0; i < kToolCount; ++i) {
     const fui::Rect slot{static_cast<int16_t>(row.x + slotW * i), row.y, slotW, row.height};
-    if (i == model_.activeTool) {
+    const bool active = (i == model_.activeTool);
+#if defined(FREEINK_DEVICE_METALIO_EINK4)
+    const fui::Rect card = slot.inset(fui::Insets{8, 8, 8, 8});
+    if (active) {
+      // Selected sticker tile: solid #000 rounded fill, crisp #FFF icon.
+      screen.target().fill(card, fui::Paint::solid(fui::Color::Black), 10);
+    } else {
+      // Unselected sticker tile: #FFF fill, 2px #000 border, 2px hard shadow.
+      const fui::Rect shadow{static_cast<int16_t>(card.x + 2), static_cast<int16_t>(card.y + 2), card.width,
+                             card.height};
+      screen.target().fill(shadow, fui::Paint::solid(fui::Color::Black), 10);
+      screen.target().fill(card, fui::Paint::solid(fui::Color::White), 10);
+      screen.target().stroke(card, fui::Paint::solid(fui::Color::Black), 2, 10);
+    }
+    const fui::Rect iconRect{static_cast<int16_t>(card.x + (card.width - 24) / 2),
+                             static_cast<int16_t>(card.y + (card.height - 24) / 2), 24, 24};
+    screen.target().bitmap(iconRect, icons[i], fui::BitmapMode::Center,
+                           fui::Paint::solid(active ? fui::Color::White : fui::Color::Black));
+#else
+    if (active) {
       screen.target().stroke(slot.inset(fui::Insets{4, kToolPillInset, 4, kToolPillInset}),
                              fui::Paint::solid(fui::Color::Black), 2, pillRadius);
     }
     const fui::Rect iconRect{static_cast<int16_t>(slot.x + (slot.width - 24) / 2),
                              static_cast<int16_t>(slot.y + (slot.height - 24) / 2), 24, 24};
     screen.target().bitmap(iconRect, icons[i], fui::BitmapMode::Center);
+#endif
     screen.frame().hit(slot, ACTION_TOOL, static_cast<int16_t>(i), fui::InputTouch);
   }
 }
@@ -147,7 +173,24 @@ void ReaderToolbarUi::buildToolbar(UiScreen& screen) {
   sheetProps.grabberInset = static_cast<int16_t>(tokens.spaceLg + tokens.spaceMd);
   const int16_t grabberBand =
       static_cast<int16_t>(sheetProps.grabberMargin + sheetProps.grabberHeight + sheetProps.grabberInset);
-  screen.sheet(sheetProps, static_cast<int16_t>(contentH + grabberBand));
+  const int16_t sheetH = static_cast<int16_t>(contentH + grabberBand);
+#if defined(FREEINK_DEVICE_METALIO_EINK4)
+  sheetProps.radius = 12;
+  sheetProps.ruleWidth = 2;
+  sheetProps.grabberWidth = 56;
+  sheetProps.grabberHeight = 5;
+#endif
+  screen.sheet(sheetProps, sheetH);
+#if defined(FREEINK_DEVICE_METALIO_EINK4)
+  {
+    const fui::Rect safe = screen.frame().safeRect();
+    const fui::Rect sheetRect{safe.x, static_cast<int16_t>(safe.bottom() - sheetH), safe.width, sheetH};
+    screen.target().stroke(sheetRect, fui::Paint::solid(fui::Color::Black), 2, 12, fui::CornersTop);
+    // Crisp solid bottom accent stripe grounding the sticker sheet.
+    screen.target().fill(fui::Rect{sheetRect.x, static_cast<int16_t>(sheetRect.bottom() - 3), sheetRect.width, 3},
+                         fui::Paint::solid(fui::Color::Black));
+  }
+#endif
   screen.insetContent(fui::Insets{0, tokens.spaceLg, 0, tokens.spaceLg});
   screen.spacer(tokens.spaceMd);
 
@@ -162,8 +205,13 @@ void ReaderToolbarUi::buildToolbar(UiScreen& screen) {
     stepProps_.styles.normal.background = fui::Paint::solid(fui::Color::White);
     stepProps_.styles.normal.foreground = fui::Paint::solid(fui::Color::Black);
     stepProps_.styles.normal.border = fui::Paint::solid(fui::Color::Black);
+#if defined(FREEINK_DEVICE_METALIO_EINK4)
+    stepProps_.styles.normal.borderWidth = 2;
+    stepProps_.styles.normal.radius = 8;
+#else
     stepProps_.styles.normal.borderWidth = 1;
     stepProps_.styles.normal.radius = tokens.controlRadius;
+#endif
     stepProps_.styles.selected = stepProps_.styles.normal;
     stepProps_.styles.focused = stepProps_.styles.normal;
     stepProps_.styles.disabled = stepProps_.styles.normal;
@@ -184,12 +232,25 @@ void ReaderToolbarUi::buildToolbar(UiScreen& screen) {
     const int16_t trackW = static_cast<int16_t>(band.width - 2 * (kScrubButton + kScrubGap));
     const int16_t trackY = static_cast<int16_t>(band.y + band.height / 2);
     const fui::Paint ink = fui::Paint::solid(fui::Color::Black);
-    screen.target().fill(fui::Rect{trackX, static_cast<int16_t>(trackY - 1), trackW, 2}, ink);
     const int permille = std::clamp(model_.progressPermille, 0, 1000);
     const int16_t knobX = static_cast<int16_t>(trackX + (static_cast<int32_t>(trackW - 1) * permille) / 1000);
+#if defined(FREEINK_DEVICE_METALIO_EINK4)
+    // Outlined capsule track with solid #000 progress fill and ringed knob.
+    const fui::Rect trackRect{trackX, static_cast<int16_t>(trackY - 4), trackW, 8};
+    screen.target().fill(trackRect, fui::Paint::solid(fui::Color::White), 4);
+    screen.target().stroke(trackRect, ink, 2, 4);
+    const int16_t fillW = std::max<int16_t>(0, static_cast<int16_t>(knobX - trackX));
+    if (fillW > 2) screen.target().fill(fui::Rect{trackX, static_cast<int16_t>(trackY - 4), fillW, 8}, ink, 4);
+    const fui::Rect knobRect{static_cast<int16_t>(knobX - kScrubKnob / 2),
+                             static_cast<int16_t>(trackY - kScrubKnob / 2), kScrubKnob, kScrubKnob};
+    screen.target().fill(knobRect, ink, static_cast<uint8_t>(kScrubKnob / 2));
+    screen.target().fill(knobRect.inset(fui::Insets{5, 5, 5, 5}), fui::Paint::solid(fui::Color::White), 3);
+#else
+    screen.target().fill(fui::Rect{trackX, static_cast<int16_t>(trackY - 1), trackW, 2}, ink);
     screen.target().fill(fui::Rect{static_cast<int16_t>(knobX - kScrubKnob / 2),
                                    static_cast<int16_t>(trackY - kScrubKnob / 2), kScrubKnob, kScrubKnob},
                          ink, static_cast<uint8_t>(kScrubKnob / 2));
+#endif
     screen.frame().hit(fui::Rect{trackX, band.y, trackW, band.height}, ACTION_SCRUB, 0,
                        fui::InputTouch | fui::InputDrag);
   }
@@ -201,11 +262,28 @@ void ReaderToolbarUi::buildToolbar(UiScreen& screen) {
     titleStyle.bold = true;
     fui::TextStyle infoStyle = tokens.smallText;
     infoStyle.align = fui::TextAlign::Right;
+#if defined(FREEINK_DEVICE_METALIO_EINK4)
+    infoStyle.bold = true;
+    infoStyle.color = fui::Color::White;
+    infoStyle.align = fui::TextAlign::Center;
+    const int16_t rawInfoW =
+        model_.pageInfo ? screen.target().measureText(infoStyle.font, model_.pageInfo, infoStyle).width : 0;
+    const int16_t pillW = model_.pageInfo ? static_cast<int16_t>(rawInfoW + 16) : 0;
+    const fui::Rect titleRect{line.x, line.y, static_cast<int16_t>(line.width - pillW - tokens.spaceMd), line.height};
+    if (model_.chapterTitle) screen.target().text(titleRect, model_.chapterTitle, titleStyle);
+    if (model_.pageInfo && pillW > 0) {
+      const fui::Rect pill{static_cast<int16_t>(line.right() - pillW), static_cast<int16_t>(line.y - 2), pillW,
+                           static_cast<int16_t>(line.height + 4)};
+      screen.target().fill(pill, fui::Paint::solid(fui::Color::Black), 6);
+      screen.target().text(pill, model_.pageInfo, infoStyle);
+    }
+#else
     const int16_t infoW =
         model_.pageInfo ? screen.target().measureText(infoStyle.font, model_.pageInfo, infoStyle).width : 0;
     const fui::Rect titleRect{line.x, line.y, static_cast<int16_t>(line.width - infoW - tokens.spaceMd), line.height};
     if (model_.chapterTitle) screen.target().text(titleRect, model_.chapterTitle, titleStyle);
     if (model_.pageInfo) screen.target().text(line, model_.pageInfo, infoStyle);
+#endif
   }
 
   buildToolRow(screen, fui::LayoutAnchor::Top, 0);  // content band already spaceLg-inset
@@ -246,7 +324,22 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
   if (static_cast<int16_t>(chrome + (sheetRows + 1) * rowStride - rowGap) <= cap) ++sheetRows;
   if (model_.itemCount > 0 && sheetRows > model_.itemCount) sheetRows = model_.itemCount;
   if (sheetRows < 1) sheetRows = 1;
-  screen.sheet(sheetProps, static_cast<int16_t>(chrome + sheetRows * rowStride - rowGap));
+  const int16_t sheetH = static_cast<int16_t>(chrome + sheetRows * rowStride - rowGap);
+#if defined(FREEINK_DEVICE_METALIO_EINK4)
+  sheetProps.radius = 12;
+  sheetProps.ruleWidth = 2;
+  sheetProps.grabberWidth = 56;
+  sheetProps.grabberHeight = 5;
+#endif
+  screen.sheet(sheetProps, sheetH);
+#if defined(FREEINK_DEVICE_METALIO_EINK4)
+  {
+    const fui::Rect sheetRect{safe.x, static_cast<int16_t>(safe.bottom() - sheetH), safe.width, sheetH};
+    screen.target().stroke(sheetRect, fui::Paint::solid(fui::Color::Black), 2, 12, fui::CornersTop);
+    screen.target().fill(fui::Rect{sheetRect.x, static_cast<int16_t>(sheetRect.bottom() - 3), sheetRect.width, 3},
+                         fui::Paint::solid(fui::Color::Black));
+  }
+#endif
   // No blanket side inset: Screen::list() draws in the content band, and the
   // scroll track must reach the sheet's edge like a full-screen list's does.
   // The title insets itself; the rows inset via rowInset below.
@@ -257,9 +350,19 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
     titleStyle.bold = true;
     const fui::Rect line =
         screen.takeTop(titleH, tokens.spaceMd).inset(fui::Insets{0, tokens.spaceLg, 0, tokens.spaceLg});
+#if defined(FREEINK_DEVICE_METALIO_EINK4)
+    // Solid #000 rounded header pill matching Home/Stats Sticker Sheet style.
+    const fui::Rect headerBar{line.x, static_cast<int16_t>(line.y - 4), line.width,
+                              static_cast<int16_t>(line.height + 8)};
+    screen.target().fill(headerBar, fui::Paint::solid(fui::Color::Black), 8);
+    titleStyle.color = fui::Color::White;
+    screen.target().text(headerBar.inset(fui::Insets{0, 12, 0, 12}), model_.panelTitle, titleStyle);
+    pageIndicatorRect_ = headerBar.inset(fui::Insets{0, 12, 0, 12});
+#else
     screen.target().text(line, model_.panelTitle, titleStyle);
     // Filled in below once the viewport is known; reserve the rect now.
     pageIndicatorRect_ = line;
+#endif
   }
 
   // Switcher row along the sheet's bottom edge; the list takes what is left.
@@ -325,6 +428,10 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
     snprintf(buf, sizeof(buf), "%d/%d", page, totalPages);
     fui::TextStyle pageStyle = tokens.smallText;
     pageStyle.align = fui::TextAlign::Right;
+#if defined(FREEINK_DEVICE_METALIO_EINK4)
+    pageStyle.bold = true;
+    pageStyle.color = fui::Color::White;
+#endif
     screen.target().text(pageIndicatorRect_, buf, pageStyle);
   }
 }

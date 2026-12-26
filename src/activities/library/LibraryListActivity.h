@@ -61,6 +61,11 @@ class LibraryListActivity final : public UiTabListActivity {
   // OptionPopup is a self-contained modal: it owns rendering (and the button
   // hints) whenever it is up.
   void render(RenderLock&& lock) override;
+#if FREEINK_DEVICE_METALIO_EINK4
+  bool handleBeenderTouch();
+  void renderBeenderLibrary();
+  int beenderPageRows() const { return 5; }
+#endif
 
  private:
   // The screen's own actions, after the base's ACTION_ROW / ACTION_TAB.

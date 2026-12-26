@@ -38,6 +38,11 @@
 #include "util/OpdsFeedError.h"
 #include "util/OpdsFilename.h"
 #include "util/UrlUtils.h"
+#if FREEINK_DEVICE_METALIO_EINK4
+#include <HalDisplay.h>
+
+#include "HapticFeedback.h"
+#endif
 
 namespace fui = freeink::ui;
 
@@ -128,6 +133,113 @@ void OpdsBookBrowserActivity::activateIndex(const int index) {
 }
 
 bool OpdsBookBrowserActivity::handleCustomInput() {
+#if FREEINK_DEVICE_METALIO_EINK4
+  {
+    constexpr int kHdrBottom = 74;
+    constexpr int kBackRight = 148;
+    constexpr int kStripTop = 74;
+    constexpr int kStripBottom = 112;
+    constexpr int kSearchLeft = 340;
+    constexpr int kListY = 122;
+    constexpr int kRowH = 86;
+    constexpr int kRowGap = 12;
+    constexpr int kRowsPerPage = 6;
+    constexpr int kFooterTop = 732;
+    constexpr int kPrevRight = 160;
+    constexpr int kNextLeft = 320;
+    constexpr int kCancelTop = 338;
+    constexpr int kCancelBottom = 402;
+
+    if (state == State::DOWNLOADING) {
+      int tx = 0, ty = 0;
+      if (mappedInput.wasScreenTapped(tx, ty) && ty >= kCancelTop && ty <= kCancelBottom) {
+        haptic_feedback::touchAction();
+        cancelDownload = true;
+        return true;
+      }
+      return true;
+    }
+
+    if (state != State::WIFI_SELECTION && state != State::SEARCH_INPUT) {
+      int tx = 0, ty = 0;
+      if (mappedInput.wasScreenTapped(tx, ty)) {
+        // Header "< Back" pill always takes priority (even on ERROR state).
+        if (ty <= kHdrBottom && tx <= kBackRight) {
+          haptic_feedback::touchAction();
+          onBackButton();
+          return true;
+        }
+        if (state == State::BROWSING) {
+          // Search pill on right side of feed context strip.
+          if (hasSearch() && ty >= kStripTop && ty <= kStripBottom && tx >= kSearchLeft) {
+            haptic_feedback::touchAction();
+            launchSearch();
+            return true;
+          }
+          // Bottom pagination bar (< Prev | page | Next >).
+          const bool serverPaged =
+              !pageNextHref.empty() || !pagePrevHref.empty() || !pageFirstHref.empty() || !pageLastHref.empty();
+          if (ty >= kFooterTop) {
+            if (tx <= kPrevRight) {
+              if (serverPaged && !pagePrevHref.empty()) {
+                haptic_feedback::touchAction();
+                followPageLink(pagePrevHref);
+              } else if (!serverPaged && entries.size() > kRowsPerPage) {
+                const int page = nav.selected / kRowsPerPage;
+                if (page > 0) {
+                  haptic_feedback::touchAction();
+                  nav.selected = (page - 1) * kRowsPerPage;
+                  requestUpdate();
+                }
+              }
+              return true;
+            }
+            if (tx >= kNextLeft) {
+              if (serverPaged && !pageNextHref.empty()) {
+                haptic_feedback::touchAction();
+                followPageLink(pageNextHref);
+              } else if (!serverPaged && entries.size() > kRowsPerPage) {
+                const int nextStart = ((nav.selected / kRowsPerPage) + 1) * kRowsPerPage;
+                if (nextStart < static_cast<int>(entries.size())) {
+                  haptic_feedback::touchAction();
+                  nav.selected = nextStart;
+                  requestUpdate();
+                }
+              }
+              return true;
+            }
+            return true;
+          }
+          // Sticker entry card hit-test.
+          if (ty >= kListY && !entries.empty()) {
+            const int relY = ty - kListY;
+            const int pitch = kRowH + kRowGap;
+            const int row = relY / pitch;
+            const int inRowY = relY % pitch;
+            if (row >= 0 && row < kRowsPerPage && inRowY <= kRowH) {
+              const int startIdx = (std::clamp(nav.selected.load(), 0, static_cast<int>(entries.size()) - 1) / kRowsPerPage) *
+                                   kRowsPerPage;
+              const int idx = startIdx + row;
+              if (idx < static_cast<int>(entries.size())) {
+                nav.selected = idx;
+                haptic_feedback::touchAction();
+                activateIndex(idx);
+                return true;
+              }
+            }
+          }
+        } else if (state == State::ERROR) {
+          haptic_feedback::touchAction();
+          if (wifiConnected())
+            retryBrowse();
+          else
+            launchWifiSelection();
+          return true;
+        }
+      }
+    }
+  }
+#endif
   if (state == State::BROWSING &&
       (!pageNextHref.empty() || !pagePrevHref.empty() || !pageFirstHref.empty() || !pageLastHref.empty())) {
     // On a paginated feed the side buttons belong to feed pages exclusively.
@@ -1133,3 +1245,302 @@ void OpdsBookBrowserActivity::performSearch(const std::string& query) {
 
   startBrowse();
 }
+
+#if FREEINK_DEVICE_METALIO_EINK4
+namespace {
+constexpr int kOpdsMarginX = 16;
+constexpr int kOpdsHeaderY = 14;
+constexpr int kOpdsHeaderH = 52;
+constexpr int kOpdsHeaderRadius = 8;
+constexpr int kOpdsDotSpacing = 12;
+constexpr int kOpdsStripY = 78;
+constexpr int kOpdsStripH = 28;
+constexpr int kOpdsListY = 122;
+constexpr int kOpdsRowH = 86;
+constexpr int kOpdsRowGap = 12;
+constexpr int kOpdsRowsPerPage = 6;
+constexpr int kOpdsCardRadius = 8;
+constexpr int kOpdsFooterY = 740;
+constexpr int kOpdsFooterH = 44;  // 740 + 44 = 784 -> ~16px bottom margin
+
+void opdsDrawDotGrid(const GfxRenderer& renderer, int pageW, int pageH) {
+  for (int y = 6; y < pageH; y += kOpdsDotSpacing) {
+    for (int x = 6; x < pageW; x += kOpdsDotSpacing) {
+      renderer.drawPixel(x, y, true);
+    }
+  }
+}
+
+void opdsDrawStickerCard(const GfxRenderer& renderer, int x, int y, int w, int h, int radius, bool selected = false) {
+  if (selected) {
+    renderer.fillRoundedRect(x, y, w, h, radius, Color::Black);
+    return;
+  }
+  renderer.fillRoundedRect(x + 3, y + 3, w, h, radius, Color::Black);
+  renderer.fillRoundedRect(x, y, w, h, radius, Color::White);
+  renderer.drawRoundedRect(x, y, w, h, 2, radius, true);
+}
+
+void opdsDrawNavPill(const GfxRenderer& renderer, int x, int y, int w, int h, const char* label, bool enabled) {
+  const int smallH = renderer.getLineHeight(SMALL_FONT_ID);
+  if (enabled) {
+    renderer.fillRoundedRect(x + 2, y + 2, w, h, 8, Color::Black);
+    renderer.fillRoundedRect(x, y, w, h, 8, Color::White);
+    renderer.drawRoundedRect(x, y, w, h, 2, 8, true);
+  } else {
+    renderer.fillRoundedRect(x, y, w, h, 8, Color::White);
+    renderer.drawRoundedRect(x, y, w, h, 1, 8, true);
+  }
+  const int tw = renderer.getTextWidth(SMALL_FONT_ID, label, enabled ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
+  renderer.drawText(SMALL_FONT_ID, x + (w - tw) / 2, y + (h - smallH) / 2, label, true,
+                    enabled ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
+}
+}  // namespace
+
+void OpdsBookBrowserActivity::render(RenderLock&&) {
+  const int pageWidth = renderer.getScreenWidth();
+  const int pageHeight = renderer.getScreenHeight();
+  const int contentW = pageWidth - 2 * kOpdsMarginX;
+
+  renderer.clearScreen();
+  opdsDrawDotGrid(renderer, pageWidth, pageHeight);
+
+  const int smallH = renderer.getLineHeight(SMALL_FONT_ID);
+  const int ui10H = renderer.getLineHeight(UI_10_FONT_ID);
+  const int ui12H = renderer.getLineHeight(UI_12_FONT_ID);
+
+  // --- 1. Solid BLACK Top Header (< Back left, centered bold opds, item count/status right) ---
+  renderer.fillRoundedRect(kOpdsMarginX, kOpdsHeaderY, contentW, kOpdsHeaderH, kOpdsHeaderRadius, Color::Black);
+  const int hdrStatusY = kOpdsHeaderY + (kOpdsHeaderH - ui10H) / 2;
+
+  renderer.drawText(UI_10_FONT_ID, kOpdsMarginX + 16, hdrStatusY, "< Back", false, EpdFontFamily::BOLD);
+
+  const int titleW = renderer.getTextWidth(UI_12_FONT_ID, "opds", EpdFontFamily::BOLD);
+  renderer.drawText(UI_12_FONT_ID, (pageWidth - titleW) / 2, kOpdsHeaderY + (kOpdsHeaderH - ui12H) / 2, "opds", false,
+                    EpdFontFamily::BOLD);
+
+  char statusRight[16];
+  switch (state) {
+    case State::BROWSING:
+      snprintf(statusRight, sizeof(statusRight), "%u", static_cast<unsigned>(entries.size()));
+      break;
+    case State::CHECK_WIFI:
+    case State::WIFI_SELECTION:
+      snprintf(statusRight, sizeof(statusRight), "WIFI");
+      break;
+    case State::DOWNLOADING:
+      snprintf(statusRight, sizeof(statusRight), "DL");
+      break;
+    case State::ERROR:
+      snprintf(statusRight, sizeof(statusRight), "ERR");
+      break;
+    default:
+      snprintf(statusRight, sizeof(statusRight), "...");
+      break;
+  }
+  const int srW = renderer.getTextWidth(UI_10_FONT_ID, statusRight, EpdFontFamily::BOLD);
+  renderer.drawText(UI_10_FONT_ID, kOpdsMarginX + contentW - 16 - srW, hdrStatusY, statusRight, false,
+                    EpdFontFamily::BOLD);
+
+  // --- 2. Feed Context Strip (shows "Metalio AI Feed" / feedTitle / search query + optional SEARCH pill) ---
+  const bool showSearch = (state == State::BROWSING && hasSearch());
+  int searchPillW = 0;
+  if (showSearch) {
+    const int sw = renderer.getTextWidth(SMALL_FONT_ID, "SEARCH", EpdFontFamily::BOLD);
+    searchPillW = sw + 20;
+    const int sx = kOpdsMarginX + contentW - searchPillW;
+    renderer.fillRoundedRect(sx, kOpdsStripY, searchPillW, kOpdsStripH, 5, Color::White);
+    renderer.drawRoundedRect(sx, kOpdsStripY, searchPillW, kOpdsStripH, 2, 5, true);
+    renderer.drawText(SMALL_FONT_ID, sx + 10, kOpdsStripY + (kOpdsStripH - smallH) / 2, "SEARCH", true,
+                      EpdFontFamily::BOLD);
+  }
+  const int maxFeedTitleW = contentW - (showSearch ? searchPillW + 12 : 0) - 20;
+  const std::string feedLabel = renderer.truncatedText(SMALL_FONT_ID, browserTitle(), std::max(80, maxFeedTitleW));
+  const int feedTextW = renderer.getTextWidth(SMALL_FONT_ID, feedLabel.c_str(), EpdFontFamily::BOLD);
+  const int feedPillW = std::min(contentW - (showSearch ? searchPillW + 12 : 0), feedTextW + 20);
+  renderer.fillRoundedRect(kOpdsMarginX, kOpdsStripY, feedPillW, kOpdsStripH, 5, Color::Black);
+  renderer.drawText(SMALL_FONT_ID, kOpdsMarginX + 10, kOpdsStripY + (kOpdsStripH - smallH) / 2, feedLabel.c_str(),
+                    false, EpdFontFamily::BOLD);
+
+  // --- 3. State-Specific Sticker Content ---
+  if (state == State::DOWNLOADING) {
+    constexpr int cardY = 160;
+    constexpr int cardH = 250;
+    opdsDrawStickerCard(renderer, kOpdsMarginX, cardY, contentW, cardH, 10, false);
+
+    const char* badge = "DOWNLOADING";
+    const int bw = renderer.getTextWidth(SMALL_FONT_ID, badge, EpdFontFamily::BOLD);
+    const int bx = kOpdsMarginX + (contentW - (bw + 20)) / 2;
+    renderer.fillRoundedRect(bx, cardY + 26, bw + 20, 26, 5, Color::Black);
+    renderer.drawText(SMALL_FONT_ID, bx + 10, cardY + 26 + (26 - smallH) / 2, badge, false, EpdFontFamily::BOLD);
+
+    const std::string dlTitle = renderer.truncatedText(UI_10_FONT_ID, statusMessage.c_str(), contentW - 40);
+    const int dlW = renderer.getTextWidth(UI_10_FONT_ID, dlTitle.c_str(), EpdFontFamily::BOLD);
+    renderer.drawText(UI_10_FONT_ID, kOpdsMarginX + (contentW - dlW) / 2, cardY + 72, dlTitle.c_str(), true,
+                      EpdFontFamily::BOLD);
+
+    // Progress bar
+    const int barX = kOpdsMarginX + 28;
+    const int barW = contentW - 56;
+    const int barY = cardY + 114;
+    constexpr int barH = 22;
+    renderer.fillRoundedRect(barX, barY, barW, barH, 6, Color::White);
+    renderer.drawRoundedRect(barX, barY, barW, barH, 2, 6, true);
+    int pct = 0;
+    if (downloadTotal > 0) {
+      pct = static_cast<int>(std::min<uint64_t>(100, static_cast<uint64_t>(downloadProgress) * 100 / downloadTotal));
+      const int fillW = (barW - 4) * pct / 100;
+      if (fillW > 2) renderer.fillRoundedRect(barX + 2, barY + 2, fillW, barH - 4, 4, Color::Black);
+    }
+    char pctBuf[40];
+    if (downloadTotal > 0) {
+      snprintf(pctBuf, sizeof(pctBuf), "%d%% (%u KB)", pct, static_cast<unsigned>(downloadProgress / 1024));
+    } else {
+      snprintf(pctBuf, sizeof(pctBuf), "%u KB downloaded", static_cast<unsigned>(downloadProgress / 1024));
+    }
+    const int pw = renderer.getTextWidth(SMALL_FONT_ID, pctBuf, EpdFontFamily::BOLD);
+    renderer.drawText(SMALL_FONT_ID, kOpdsMarginX + (contentW - pw) / 2, barY + barH + 10, pctBuf, true,
+                      EpdFontFamily::BOLD);
+
+    // Cancel pill
+    constexpr int cancelW = 140;
+    constexpr int cancelH = 40;
+    opdsDrawNavPill(renderer, kOpdsMarginX + (contentW - cancelW) / 2, cardY + 188, cancelW, cancelH, "Cancel", true);
+
+    renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+    return;
+  }
+
+  if (state == State::ERROR) {
+    constexpr int cardY = 160;
+    constexpr int cardH = 220;
+    opdsDrawStickerCard(renderer, kOpdsMarginX, cardY, contentW, cardH, 10, false);
+
+    const char* badge = "ERROR";
+    const int bw = renderer.getTextWidth(SMALL_FONT_ID, badge, EpdFontFamily::BOLD);
+    const int bx = kOpdsMarginX + (contentW - (bw + 20)) / 2;
+    renderer.fillRoundedRect(bx, cardY + 28, bw + 20, 26, 5, Color::Black);
+    renderer.drawText(SMALL_FONT_ID, bx + 10, cardY + 28 + (26 - smallH) / 2, badge, false, EpdFontFamily::BOLD);
+
+    const std::string errLine = renderer.truncatedText(UI_10_FONT_ID, errorMessage.c_str(), contentW - 40);
+    const int ew = renderer.getTextWidth(UI_10_FONT_ID, errLine.c_str(), EpdFontFamily::BOLD);
+    renderer.drawText(UI_10_FONT_ID, kOpdsMarginX + (contentW - ew) / 2, cardY + 80, errLine.c_str(), true,
+                      EpdFontFamily::BOLD);
+
+    constexpr int retryW = 164;
+    constexpr int retryH = 40;
+    opdsDrawNavPill(renderer, kOpdsMarginX + (contentW - retryW) / 2, cardY + 146, retryW, retryH, "Tap to retry",
+                    true);
+
+    renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+    return;
+  }
+
+  if (state != State::BROWSING) {
+    constexpr int cardY = 160;
+    constexpr int cardH = 180;
+    opdsDrawStickerCard(renderer, kOpdsMarginX, cardY, contentW, cardH, 10, false);
+
+    const char* badge = (state == State::CHECK_WIFI || state == State::WIFI_SELECTION) ? "NETWORK" : "LOADING";
+    const int bw = renderer.getTextWidth(SMALL_FONT_ID, badge, EpdFontFamily::BOLD);
+    const int bx = kOpdsMarginX + (contentW - (bw + 20)) / 2;
+    renderer.fillRoundedRect(bx, cardY + 34, bw + 20, 26, 5, Color::Black);
+    renderer.drawText(SMALL_FONT_ID, bx + 10, cardY + 34 + (26 - smallH) / 2, badge, false, EpdFontFamily::BOLD);
+
+    const std::string stLine = renderer.truncatedText(UI_10_FONT_ID, statusMessage.c_str(), contentW - 40);
+    const int sw = renderer.getTextWidth(UI_10_FONT_ID, stLine.c_str(), EpdFontFamily::BOLD);
+    renderer.drawText(UI_10_FONT_ID, kOpdsMarginX + (contentW - sw) / 2, cardY + 90, stLine.c_str(), true,
+                      EpdFontFamily::BOLD);
+
+    renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+    return;
+  }
+
+  // --- 4. Browsing Entry Sticker Cards (6 per page, inverted black when selected) ---
+  if (entries.empty()) {
+    opdsDrawStickerCard(renderer, kOpdsMarginX, kOpdsListY + 20, contentW, 180, 10, false);
+    const char* msg = tr(STR_NO_ENTRIES);
+    const int mw = renderer.getTextWidth(UI_10_FONT_ID, msg, EpdFontFamily::BOLD);
+    renderer.drawText(UI_10_FONT_ID, kOpdsMarginX + (contentW - mw) / 2, kOpdsListY + 100, msg, true,
+                      EpdFontFamily::BOLD);
+    renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+    return;
+  }
+
+  const int totalEntries = static_cast<int>(entries.size());
+  const int safeSel = std::clamp(nav.selected.load(), 0, totalEntries - 1);
+  const int startIdx = (safeSel / kOpdsRowsPerPage) * kOpdsRowsPerPage;
+  const int endIdx = std::min(totalEntries, startIdx + kOpdsRowsPerPage);
+
+  for (int idx = startIdx; idx < endIdx; ++idx) {
+    const int row = idx - startIdx;
+    const int y = kOpdsListY + row * (kOpdsRowH + kOpdsRowGap);
+    const bool selected = (idx == safeSel);
+    const bool fg = !selected;
+    const auto& entry = entries[idx];
+
+    opdsDrawStickerCard(renderer, kOpdsMarginX, y, contentW, kOpdsRowH, kOpdsCardRadius, selected);
+
+    // Right action badge pill (inverted relative to card for crisp contrast).
+    const char* pillLabel = (entry.type == OpdsEntryType::NAVIGATION)
+                                ? (entry.detail.empty() ? "OPEN" : entry.detail.c_str())
+                                : (entry.purchase && !entry.detail.empty() ? entry.detail.c_str() : "BOOK");
+    const std::string pillText = renderer.truncatedText(SMALL_FONT_ID, pillLabel, 96);
+    const int pillTextW = renderer.getTextWidth(SMALL_FONT_ID, pillText.c_str(), EpdFontFamily::BOLD);
+    const int pillW = std::max(58, pillTextW + 18);
+    constexpr int pillH = 26;
+    const int pillX = kOpdsMarginX + contentW - 14 - pillW;
+    const int pillY = y + (kOpdsRowH - pillH) / 2;
+    renderer.fillRoundedRect(pillX, pillY, pillW, pillH, 5, fg ? Color::Black : Color::White);
+    renderer.drawText(SMALL_FONT_ID, pillX + (pillW - pillTextW) / 2, pillY + (pillH - smallH) / 2, pillText.c_str(),
+                      !fg, EpdFontFamily::BOLD);
+
+    // Left title + optional author/heading line.
+    const int textX = kOpdsMarginX + 16;
+    const int maxTextW = std::max(80, pillX - textX - 12);
+    const char* rawTitle = (entry.id == OPDS_SEE_ALL_ID) ? tr(STR_OPDS_SEE_ALL) : entry.title.c_str();
+    const bool hasSub =
+        (entry.type == OpdsEntryType::BOOK && !entry.author.empty()) || !entry.heading.empty();
+    const int blockH = hasSub ? (ui10H + 4 + smallH) : ui10H;
+    const int textTopY = y + (kOpdsRowH - blockH) / 2;
+
+    const std::string titleStr = renderer.truncatedText(UI_10_FONT_ID, rawTitle, maxTextW);
+    renderer.drawText(UI_10_FONT_ID, textX, textTopY, titleStr.c_str(), fg, EpdFontFamily::BOLD);
+
+    if (hasSub) {
+      const char* subRaw =
+          (entry.type == OpdsEntryType::BOOK && !entry.author.empty()) ? entry.author.c_str() : entry.heading.c_str();
+      const std::string subStr = renderer.truncatedText(SMALL_FONT_ID, subRaw, maxTextW);
+      renderer.drawText(SMALL_FONT_ID, textX, textTopY + ui10H + 4, subStr.c_str(), fg, EpdFontFamily::REGULAR);
+    }
+  }
+
+  // --- 5. Bottom Pagination Footer ---
+  const bool serverPaged =
+      !pageNextHref.empty() || !pagePrevHref.empty() || !pageFirstHref.empty() || !pageLastHref.empty();
+  const int localPages = (totalEntries + kOpdsRowsPerPage - 1) / kOpdsRowsPerPage;
+  const int localPage = (safeSel / kOpdsRowsPerPage) + 1;
+  const bool showPrev = serverPaged ? !pagePrevHref.empty() : (localPage > 1);
+  const bool showNext = serverPaged ? !pageNextHref.empty() : (localPage < localPages);
+
+  if (serverPaged || localPages > 1) {
+    constexpr int btnW = 112;
+    opdsDrawNavPill(renderer, kOpdsMarginX, kOpdsFooterY, btnW, kOpdsFooterH, "< Prev", showPrev);
+    opdsDrawNavPill(renderer, kOpdsMarginX + contentW - btnW, kOpdsFooterY, btnW, kOpdsFooterH, "Next >", showNext);
+  }
+
+  char pageBuf[24];
+  if (serverPaged && pageCurrent > 0 && pageTotal > 0) {
+    snprintf(pageBuf, sizeof(pageBuf), "%d / %d", pageCurrent, pageTotal);
+  } else if (localPages > 1) {
+    snprintf(pageBuf, sizeof(pageBuf), "%d / %d", localPage, localPages);
+  } else {
+    snprintf(pageBuf, sizeof(pageBuf), "%d %s", totalEntries, totalEntries == 1 ? "ITEM" : "ITEMS");
+  }
+  const int pgW = renderer.getTextWidth(SMALL_FONT_ID, pageBuf, EpdFontFamily::BOLD);
+  renderer.drawText(SMALL_FONT_ID, (pageWidth - pgW) / 2, kOpdsFooterY + (kOpdsFooterH - smallH) / 2, pageBuf, true,
+                    EpdFontFamily::BOLD);
+
+  renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+}
+#endif
