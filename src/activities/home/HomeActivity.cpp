@@ -32,6 +32,7 @@
 #include "RecentBooksStore.h"
 #if FREEINK_DEVICE_METALIO_EINK4
 #include "activities/ai/AiChatActivity.h"
+#include "components/BeenderDotGrid.h"
 #include "activities/stats/ReadingStatsActivity.h"
 #endif
 #include "clippings/ClippingsManager.h"
@@ -112,11 +113,7 @@ constexpr const char* kDayAbbr[7] = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "
 constexpr const char* kWeekHdr[7] = {"M", "T", "W", "T", "F", "S", "S"};
 
 void drawDotGridBackground(const GfxRenderer& renderer, int pageW, int pageH) {
-  for (int y = 6; y < pageH; y += kDotSpacing) {
-    for (int x = 6; x < pageW; x += kDotSpacing) {
-      renderer.drawPixel(x, y, true);
-    }
-  }
+  beender::drawDotGrid(renderer, pageW, pageH, kDotSpacing, 6);
 }
 
 void drawIconColored(const GfxRenderer& renderer, const uint8_t bitmap[], int x, int y, int size, bool state) {

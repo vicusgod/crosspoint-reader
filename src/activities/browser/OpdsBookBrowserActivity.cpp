@@ -1,5 +1,7 @@
 #include "OpdsBookBrowserActivity.h"
 
+#include "components/BeenderDotGrid.h"
+
 #include <Arduino.h>
 #include <FontCacheManager.h>
 #include <FreeInkUIIcon.h>
@@ -1264,11 +1266,7 @@ constexpr int kOpdsFooterY = 740;
 constexpr int kOpdsFooterH = 44;  // 740 + 44 = 784 -> ~16px bottom margin
 
 void opdsDrawDotGrid(const GfxRenderer& renderer, int pageW, int pageH) {
-  for (int y = 6; y < pageH; y += kOpdsDotSpacing) {
-    for (int x = 6; x < pageW; x += kOpdsDotSpacing) {
-      renderer.drawPixel(x, y, true);
-    }
-  }
+  beender::drawDotGrid(renderer, pageW, pageH, kOpdsDotSpacing, 6);
 }
 
 void opdsDrawStickerCard(const GfxRenderer& renderer, int x, int y, int w, int h, int radius, bool selected = false) {

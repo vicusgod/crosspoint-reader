@@ -1,5 +1,7 @@
 #include "SettingsListActivity.h"
 
+#include "components/BeenderDotGrid.h"
+
 #include <GfxRenderer.h>
 #include <Logging.h>
 #include <Memory.h>
@@ -53,11 +55,7 @@ constexpr const char* kSectionSubtitles[SETTINGS_SECTION_COUNT] = {
 };
 
 void drawDotGridBackground(const GfxRenderer& renderer, int pageW, int pageH) {
-  for (int y = 6; y < pageH; y += kDotSpacing) {
-    for (int x = 6; x < pageW; x += kDotSpacing) {
-      renderer.drawPixel(x, y, true);
-    }
-  }
+  beender::drawDotGrid(renderer, pageW, pageH, kDotSpacing, 6);
 }
 
 void drawIconColored(const GfxRenderer& renderer, const uint8_t bitmap[], int x, int y, int size, bool state) {

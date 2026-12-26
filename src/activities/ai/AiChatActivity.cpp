@@ -1,5 +1,7 @@
 #include "AiChatActivity.h"
 
+#include "components/BeenderDotGrid.h"
+
 #include <GfxRenderer.h>
 #include <HalDisplay.h>
 #include <HalPowerManager.h>
@@ -57,11 +59,7 @@ constexpr const char* kStarterPrompts[kStarterCount] = {
 constexpr const char* kVoiceStages[4] = {"IDLE", "LISTEN", "THINK", "SPEAK"};
 
 void drawDotGridBackground(const GfxRenderer& renderer, int pageW, int pageH) {
-  for (int y = 6; y < pageH; y += kDotSpacing) {
-    for (int x = 6; x < pageW; x += kDotSpacing) {
-      renderer.drawPixel(x, y, true);
-    }
-  }
+  beender::drawDotGrid(renderer, pageW, pageH, kDotSpacing, 6);
 }
 
 void drawStickerCard(const GfxRenderer& renderer, int x, int y, int w, int h, int radius, bool selected = false) {

@@ -1,5 +1,7 @@
 #include "LibraryListActivity.h"
 
+#include "components/BeenderDotGrid.h"
+
 #include <BoardConfig.h>
 #include <FreeInkUIIcon.h>
 #include <GfxRenderer.h>
@@ -95,11 +97,7 @@ constexpr int kFooterBtnW = 96;
 constexpr int kDotSpacing = 12;
 
 void drawDotGridBackground(const GfxRenderer& renderer, int pageW, int pageH) {
-  for (int y = 6; y < pageH; y += kDotSpacing) {
-    for (int x = 6; x < pageW; x += kDotSpacing) {
-      renderer.drawPixel(x, y, true);
-    }
-  }
+  beender::drawDotGrid(renderer, pageW, pageH, kDotSpacing, 6);
 }
 
 void drawStickerCard(const GfxRenderer& renderer, int x, int y, int w, int h, int radius, bool selected = false) {

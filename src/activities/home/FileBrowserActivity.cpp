@@ -1,5 +1,7 @@
 #include "FileBrowserActivity.h"
 
+#include "components/BeenderDotGrid.h"
+
 #include <Epub.h>
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
@@ -745,11 +747,7 @@ constexpr int kFbFooterY = 740;
 constexpr int kFbFooterH = 44;  // 740 + 44 = 784 -> 16px bottom margin
 
 void fbDrawDotGrid(const GfxRenderer& renderer, int pageW, int pageH) {
-  for (int y = 6; y < pageH; y += kFbDotSpacing) {
-    for (int x = 6; x < pageW; x += kFbDotSpacing) {
-      renderer.drawPixel(x, y, true);
-    }
-  }
+  beender::drawDotGrid(renderer, pageW, pageH, kFbDotSpacing, 6);
 }
 
 void fbDrawStickerCard(const GfxRenderer& renderer, int x, int y, int w, int h, int radius, bool selected = false) {

@@ -1,5 +1,7 @@
 #include "NetworkModeSelectionActivity.h"
 
+#include "components/BeenderDotGrid.h"
+
 #include <GfxRenderer.h>
 #include <I18n.h>
 #if defined(FREEINK_DEVICE_METALIO_EINK4)
@@ -129,11 +131,7 @@ const char* modeBadgeLabel(const NetworkMode mode) {
 }
 
 void drawBeenderDotGrid(GfxRenderer& renderer, const int w, const int h) {
-  for (int y = 6; y < h; y += 12) {
-    for (int x = 6; x < w; x += 12) {
-      renderer.drawPixel(x, y, true);
-    }
-  }
+  beender::drawDotGrid(renderer, w, h, 12, 6);
 }
 }  // namespace
 

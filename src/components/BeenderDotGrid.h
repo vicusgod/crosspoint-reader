@@ -8,7 +8,7 @@ namespace beender {
 
 // Ultra-fast 1-bit dot-grid wallpaper for Portrait 480x800 (zero per-pixel
 // clip/rotate/bounds overhead on the hot path).
-inline void drawDotGrid(GfxRenderer& renderer, const int screenW, const int screenH, const int step = 12,
+inline void drawDotGrid(const GfxRenderer& renderer, const int screenW, const int screenH, const int step = 12,
                         const int offset = 6) {
   uint8_t* fb = renderer.getFrameBuffer();
   if (!fb) return;

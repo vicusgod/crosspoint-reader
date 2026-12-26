@@ -1,5 +1,7 @@
 #include "ReadingStatsActivity.h"
 
+#include "components/BeenderDotGrid.h"
+
 #include <ArduinoJson.h>
 #include <GfxRenderer.h>
 #include <HalClock.h>
@@ -302,11 +304,7 @@ constexpr const char* kMonthAbbr[12] = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN"
                                         "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
 
 void drawDotGridBackground(const GfxRenderer& renderer, int pageW, int pageH) {
-  for (int y = 6; y < pageH; y += kDotSpacing) {
-    for (int x = 6; x < pageW; x += kDotSpacing) {
-      renderer.drawPixel(x, y, true);
-    }
-  }
+  beender::drawDotGrid(renderer, pageW, pageH, kDotSpacing, 6);
 }
 
 void drawStickerCard(const GfxRenderer& renderer, int x, int y, int w, int h, int radius) {
