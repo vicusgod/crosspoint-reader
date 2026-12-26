@@ -66,6 +66,11 @@ class FileBrowserActivity final : public UiListActivity {
   void drawChrome() override;
   void drawFooter() override;
   void activateSelected();
+#if FREEINK_DEVICE_METALIO_EINK4
+  bool handleBeenderTouch();
+  void renderBeenderFileBrowser();
+  void navigateUpDir();
+#endif
 
   // Data loading
   void loadFiles();

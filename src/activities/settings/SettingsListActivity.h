@@ -22,6 +22,10 @@ class SettingsListActivity final : public UiListActivity {
   void activateIndex(int index) override;
   void onBackButton() override;
   void drawChrome() override;
+#if FREEINK_DEVICE_METALIO_EINK4
+  void render(RenderLock&& lock) override;
+  void renderBeenderSettingsList();
+#endif
 
  public:
   explicit SettingsListActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,

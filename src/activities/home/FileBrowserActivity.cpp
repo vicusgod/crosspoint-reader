@@ -23,6 +23,11 @@
 #include "fontIds.h"
 #include "util/BookCacheUtils.h"
 #include "util/BookmarkUtil.h"
+#if FREEINK_DEVICE_METALIO_EINK4
+#include <HalDisplay.h>
+
+#include "HapticFeedback.h"
+#endif
 
 namespace fui = freeink::ui;
 
@@ -534,6 +539,10 @@ void FileBrowserActivity::renameSelectedFile(const std::string& oldPath, const s
 bool FileBrowserActivity::handleCustomInput() {
   if (optionPopup.handleInput(mappedInput, [this] { requestUpdate(); })) return true;
 
+#if FREEINK_DEVICE_METALIO_EINK4
+  if (handleBeenderTouch()) return true;
+#endif
+
   // Long press BACK (1s+) goes to root folder (Books mode only).
   // In firmware-pick mode we keep navigation simple: short Back = up dir / cancel.
   if (mode == Mode::Books && mappedInput.wasReleased(MappedInputManager::Button::Back) &&
@@ -606,6 +615,11 @@ bool FileBrowserActivity::handleButtons() {
 
 void FileBrowserActivity::render(RenderLock&& lock) {
   if (optionPopup.processRender(renderer, mappedInput)) return;
+#if FREEINK_DEVICE_METALIO_EINK4
+  (void)lock;
+  renderBeenderFileBrowser();
+  return;
+#endif
   UiListActivity::render(std::move(lock));
 }
 
@@ -712,3 +726,326 @@ size_t FileBrowserActivity::findEntry(const std::string& name) const {
   const auto entry = std::find(files.begin(), files.end(), name);
   return entry != files.end() ? static_cast<size_t>(entry - files.begin()) : 0;
 }
+
+#if FREEINK_DEVICE_METALIO_EINK4
+namespace {
+constexpr int kFbMarginX = 16;
+constexpr int kFbHeaderY = 14;
+constexpr int kFbHeaderH = 52;
+constexpr int kFbHeaderRadius = 8;
+constexpr int kFbDotSpacing = 12;
+constexpr int kFbCrumbY = 78;
+constexpr int kFbCrumbH = 28;
+constexpr int kFbListY = 122;
+constexpr int kFbRowH = 86;
+constexpr int kFbRowGap = 12;
+constexpr int kFbRowsPerPage = 6;
+constexpr int kFbCardRadius = 8;
+constexpr int kFbFooterY = 740;
+constexpr int kFbFooterH = 44;  // 740 + 44 = 784 -> 16px bottom margin
+
+void fbDrawDotGrid(const GfxRenderer& renderer, int pageW, int pageH) {
+  for (int y = 6; y < pageH; y += kFbDotSpacing) {
+    for (int x = 6; x < pageW; x += kFbDotSpacing) {
+      renderer.drawPixel(x, y, true);
+    }
+  }
+}
+
+void fbDrawStickerCard(const GfxRenderer& renderer, int x, int y, int w, int h, int radius, bool selected = false) {
+  if (selected) {
+    renderer.fillRoundedRect(x, y, w, h, radius, Color::Black);
+    return;
+  }
+  renderer.fillRoundedRect(x + 3, y + 3, w, h, radius, Color::Black);
+  renderer.fillRoundedRect(x, y, w, h, radius, Color::White);
+  renderer.drawRoundedRect(x, y, w, h, 2, radius, true);
+}
+
+void fbDrawNavPill(const GfxRenderer& renderer, int x, int y, int w, int h, const char* label, bool enabled) {
+  const int smallH = renderer.getLineHeight(SMALL_FONT_ID);
+  if (enabled) {
+    renderer.fillRoundedRect(x + 2, y + 2, w, h, 8, Color::Black);
+    renderer.fillRoundedRect(x, y, w, h, 8, Color::White);
+    renderer.drawRoundedRect(x, y, w, h, 2, 8, true);
+  } else {
+    renderer.fillRoundedRect(x, y, w, h, 8, Color::White);
+    renderer.drawRoundedRect(x, y, w, h, 1, 8, true);
+  }
+  const int tw = renderer.getTextWidth(SMALL_FONT_ID, label, enabled ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
+  renderer.drawText(SMALL_FONT_ID, x + (w - tw) / 2, y + (h - smallH) / 2, label, true,
+                    enabled ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
+}
+
+const char* fbBadgeLabel(const std::string& entry) {
+  if (entry.empty()) return "FILE";
+  if (entry.back() == '/') return "DIR";
+  if (FsHelpers::checkFileExtension(entry, ".epub")) return "EPUB";
+  if (FsHelpers::checkFileExtension(entry, ".xtc") || FsHelpers::checkFileExtension(entry, ".xtch")) return "XTC";
+  if (FsHelpers::checkFileExtension(entry, ".txt")) return "TXT";
+  if (FsHelpers::checkFileExtension(entry, ".md")) return "MD";
+  if (FsHelpers::checkFileExtension(entry, ".bin")) return "BIN";
+  if (FsHelpers::hasImageExtension(entry)) return "IMG";
+  return "FILE";
+}
+}  // namespace
+
+void FileBrowserActivity::navigateUpDir() {
+  if (basepath != "/") {
+    const std::string oldPath = basepath;
+    {
+      RenderLock lock(*this);
+      basepath.replace(basepath.find_last_of('/'), std::string::npos, "");
+      if (basepath.empty()) basepath = "/";
+      loadFiles();
+      const auto pos = oldPath.find_last_of('/');
+      const std::string dirName = oldPath.substr(pos + 1) + "/";
+      nav.selected = static_cast<int>(findEntry(dirName));
+      nav.top = 0;
+      nav.follow(listCount());
+    }
+    requestUpdate();
+  } else if (mode == Mode::PickFirmware) {
+    ActivityResult res;
+    res.isCancelled = true;
+    setResult(std::move(res));
+    finish();
+  } else {
+    onGoHome();
+  }
+}
+
+bool FileBrowserActivity::handleBeenderTouch() {
+  int tx = 0, ty = 0;
+  if (!mappedInput.wasScreenTapped(tx, ty)) return false;
+
+  // Header "< Back" pill.
+  if (ty <= 74 && tx <= 148) {
+    haptic_feedback::touchAction();
+    navigateUpDir();
+    return true;
+  }
+
+  // Breadcrumb "UP" pill when inside a subdirectory.
+  if (basepath != "/" && ty >= 74 && ty <= 112 && tx >= 380) {
+    haptic_feedback::touchAction();
+    navigateUpDir();
+    return true;
+  }
+
+  // Bottom pagination bar.
+  if (ty >= 732 && files.size() > kFbRowsPerPage) {
+    const int totalEntries = static_cast<int>(files.size());
+    const int safeSel = std::clamp(nav.selected.load(), 0, totalEntries - 1);
+    const int page = safeSel / kFbRowsPerPage;
+    if (tx <= 160 && page > 0) {
+      haptic_feedback::touchAction();
+      nav.selected = (page - 1) * kFbRowsPerPage;
+      requestUpdate();
+      return true;
+    }
+    if (tx >= 320 && (page + 1) * kFbRowsPerPage < totalEntries) {
+      haptic_feedback::touchAction();
+      nav.selected = (page + 1) * kFbRowsPerPage;
+      requestUpdate();
+      return true;
+    }
+    return true;
+  }
+
+  // Sticker row card tap.
+  if (ty >= kFbListY && !files.empty()) {
+    const int relY = ty - kFbListY;
+    const int pitch = kFbRowH + kFbRowGap;
+    const int row = relY / pitch;
+    const int inRowY = relY % pitch;
+    if (row >= 0 && row < kFbRowsPerPage && inRowY <= kFbRowH) {
+      const int totalEntries = static_cast<int>(files.size());
+      const int safeSel = std::clamp(nav.selected.load(), 0, totalEntries - 1);
+      const int startIdx = (safeSel / kFbRowsPerPage) * kFbRowsPerPage;
+      const int idx = startIdx + row;
+      if (idx < totalEntries) {
+        nav.selected = idx;
+        haptic_feedback::touchAction();
+        activateSelected();
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+void FileBrowserActivity::renderBeenderFileBrowser() {
+  const int pageWidth = renderer.getScreenWidth();
+  const int pageHeight = renderer.getScreenHeight();
+  const int contentW = pageWidth - 2 * kFbMarginX;
+
+  renderer.clearScreen();
+  fbDrawDotGrid(renderer, pageWidth, pageHeight);
+
+  const int smallH = renderer.getLineHeight(SMALL_FONT_ID);
+  const int ui10H = renderer.getLineHeight(UI_10_FONT_ID);
+  const int ui12H = renderer.getLineHeight(UI_12_FONT_ID);
+
+  // --- 1. Solid BLACK Top Header (< Back left, centered bold files, count/SD right) ---
+  renderer.fillRoundedRect(kFbMarginX, kFbHeaderY, contentW, kFbHeaderH, kFbHeaderRadius, Color::Black);
+  const int hdrStatusY = kFbHeaderY + (kFbHeaderH - ui10H) / 2;
+
+  renderer.drawText(UI_10_FONT_ID, kFbMarginX + 16, hdrStatusY, "< Back", false, EpdFontFamily::BOLD);
+
+  const char* hdrTitle = (mode == Mode::PickFirmware) ? "firmware" : "files";
+  const int titleW = renderer.getTextWidth(UI_12_FONT_ID, hdrTitle, EpdFontFamily::BOLD);
+  renderer.drawText(UI_12_FONT_ID, (pageWidth - titleW) / 2, kFbHeaderY + (kFbHeaderH - ui12H) / 2, hdrTitle, false,
+                    EpdFontFamily::BOLD);
+
+  char rightBuf[12];
+  if (files.empty() && basepath == "/") {
+    snprintf(rightBuf, sizeof(rightBuf), "SD");
+  } else {
+    snprintf(rightBuf, sizeof(rightBuf), "%u", static_cast<unsigned>(files.size()));
+  }
+  const int rightW = renderer.getTextWidth(UI_10_FONT_ID, rightBuf, EpdFontFamily::BOLD);
+  renderer.drawText(UI_10_FONT_ID, kFbMarginX + contentW - 16 - rightW, hdrStatusY, rightBuf, false,
+                    EpdFontFamily::BOLD);
+
+  // --- 2. Compact Path Breadcrumb Sticker Pill (+ optional UP pill) ---
+  const bool showUp = (basepath != "/");
+  int upPillW = 0;
+  if (showUp) {
+    const int upW = renderer.getTextWidth(SMALL_FONT_ID, "UP", EpdFontFamily::BOLD);
+    upPillW = upW + 24;
+    const int upX = kFbMarginX + contentW - upPillW;
+    renderer.fillRoundedRect(upX, kFbCrumbY, upPillW, kFbCrumbH, 5, Color::White);
+    renderer.drawRoundedRect(upX, kFbCrumbY, upPillW, kFbCrumbH, 2, 5, true);
+    renderer.drawText(SMALL_FONT_ID, upX + 12, kFbCrumbY + (kFbCrumbH - smallH) / 2, "UP", true, EpdFontFamily::BOLD);
+  }
+
+  const int maxCrumbTextW = contentW - (showUp ? upPillW + 12 : 0) - 20;
+  const char* pathStr = basepath.c_str();
+  const char* pathDisplay = pathStr;
+  char leftTruncBuf[256];
+  if (renderer.getTextWidth(SMALL_FONT_ID, pathStr, EpdFontFamily::BOLD) > maxCrumbTextW) {
+    const char ellipsis[] = "\xe2\x80\xa6";
+    const int ellipsisW = renderer.getTextWidth(SMALL_FONT_ID, ellipsis, EpdFontFamily::BOLD);
+    const int avail = std::max(24, maxCrumbTextW - ellipsisW);
+    const char* p = pathStr;
+    while (*p) {
+      if (renderer.getTextWidth(SMALL_FONT_ID, p, EpdFontFamily::BOLD) <= avail) break;
+      ++p;
+      while (*p && (static_cast<unsigned char>(*p) & 0xC0) == 0x80) ++p;
+    }
+    snprintf(leftTruncBuf, sizeof(leftTruncBuf), "%s%s", ellipsis, p);
+    pathDisplay = leftTruncBuf;
+  }
+  const int crumbTextW = renderer.getTextWidth(SMALL_FONT_ID, pathDisplay, EpdFontFamily::BOLD);
+  const int crumbPillW = std::min(contentW - (showUp ? upPillW + 12 : 0), crumbTextW + 20);
+  renderer.fillRoundedRect(kFbMarginX, kFbCrumbY, crumbPillW, kFbCrumbH, 5, Color::Black);
+  renderer.drawText(SMALL_FONT_ID, kFbMarginX + 10, kFbCrumbY + (kFbCrumbH - smallH) / 2, pathDisplay, false,
+                    EpdFontFamily::BOLD);
+
+  // --- 3. Empty State ---
+  if (files.empty()) {
+    constexpr int emptyH = 190;
+    fbDrawStickerCard(renderer, kFbMarginX, kFbListY + 20, contentW, emptyH, 10, false);
+
+    const char* badge = "EMPTY FOLDER";
+    const int bw = renderer.getTextWidth(SMALL_FONT_ID, badge, EpdFontFamily::BOLD);
+    const int bx = kFbMarginX + (contentW - (bw + 20)) / 2;
+    renderer.fillRoundedRect(bx, kFbListY + 62, bw + 20, 26, 5, Color::Black);
+    renderer.drawText(SMALL_FONT_ID, bx + 10, kFbListY + 62 + (26 - smallH) / 2, badge, false, EpdFontFamily::BOLD);
+
+    const char* msg = (mode == Mode::PickFirmware) ? tr(STR_NO_BIN_FILES) : tr(STR_NO_FILES_FOUND);
+    const int mw = renderer.getTextWidth(UI_10_FONT_ID, msg, EpdFontFamily::BOLD);
+    renderer.drawText(UI_10_FONT_ID, kFbMarginX + (contentW - mw) / 2, kFbListY + 114, msg, true, EpdFontFamily::BOLD);
+
+    const char* foot = "0 ITEMS";
+    const int fw = renderer.getTextWidth(SMALL_FONT_ID, foot, EpdFontFamily::BOLD);
+    renderer.drawText(SMALL_FONT_ID, (pageWidth - fw) / 2, kFbFooterY + (kFbFooterH - smallH) / 2, foot, true,
+                      EpdFontFamily::BOLD);
+
+    renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+    return;
+  }
+
+  // --- 4. File & Folder Sticker Row Cards (6 per page) ---
+  const int totalEntries = static_cast<int>(files.size());
+  const int safeSel = std::clamp(nav.selected.load(), 0, totalEntries - 1);
+  const int startIdx = (safeSel / kFbRowsPerPage) * kFbRowsPerPage;
+  const int endIdx = std::min(totalEntries, startIdx + kFbRowsPerPage);
+
+  prewarmRowGlyphs(startIdx);
+
+  for (int idx = startIdx; idx < endIdx; ++idx) {
+    const int row = idx - startIdx;
+    const int y = kFbListY + row * (kFbRowH + kFbRowGap);
+    const bool selected = (idx == safeSel);
+    const bool fg = !selected;
+    const std::string& entry = files[idx];
+    const bool isDir = (!entry.empty() && entry.back() == '/');
+
+    fbDrawStickerCard(renderer, kFbMarginX, y, contentW, kFbRowH, kFbCardRadius, selected);
+
+    // Left type badge (generous 56x36 pill so "EPUB"/"DIR" always has clean padding).
+    constexpr int badgeW = 58;
+    constexpr int badgeH = 34;
+    const int badgeX = kFbMarginX + 12;
+    const int badgeY = y + (kFbRowH - badgeH) / 2;
+    const char* typeLbl = fbBadgeLabel(entry);
+    const int tlw = renderer.getTextWidth(SMALL_FONT_ID, typeLbl, EpdFontFamily::BOLD);
+    if (isDir) {
+      renderer.fillRoundedRect(badgeX, badgeY, badgeW, badgeH, 6, fg ? Color::Black : Color::White);
+      renderer.drawText(SMALL_FONT_ID, badgeX + (badgeW - tlw) / 2, badgeY + (badgeH - smallH) / 2, typeLbl, !fg,
+                        EpdFontFamily::BOLD);
+    } else {
+      renderer.drawRoundedRect(badgeX, badgeY, badgeW, badgeH, 2, 6, fg);
+      renderer.drawText(SMALL_FONT_ID, badgeX + (badgeW - tlw) / 2, badgeY + (badgeH - smallH) / 2, typeLbl, fg,
+                        EpdFontFamily::BOLD);
+    }
+
+    // Right action pill.
+    const char* actionLbl = isDir ? "OPEN" : (mode == Mode::PickFirmware ? "PICK" : "READ");
+    const int alw = renderer.getTextWidth(SMALL_FONT_ID, actionLbl, EpdFontFamily::BOLD);
+    const int actPillW = std::max(58, alw + 18);
+    constexpr int actPillH = 26;
+    const int actPillX = kFbMarginX + contentW - 12 - actPillW;
+    const int actPillY = y + (kFbRowH - actPillH) / 2;
+    renderer.fillRoundedRect(actPillX, actPillY, actPillW, actPillH, 5, fg ? Color::Black : Color::White);
+    renderer.drawText(SMALL_FONT_ID, actPillX + (actPillW - alw) / 2, actPillY + (actPillH - smallH) / 2, actionLbl,
+                      !fg, EpdFontFamily::BOLD);
+
+    // Middle display name (NFC composed, safely truncated).
+    const size_t dot = isDir ? entry.size() - 1 : entry.rfind('.');
+    const int rawLen = static_cast<int>(dot == std::string::npos ? entry.size() : dot);
+    snprintf(rowNameBuf, sizeof(rowNameBuf), "%.*s", rawLen, entry.c_str());
+    utf8ComposeNfcInPlace(rowNameBuf);
+    const char* displayName = rowNameBuf[strspn(rowNameBuf, " ")] == '\0' ? entry.c_str() : rowNameBuf;
+
+    const int textX = badgeX + badgeW + 12;
+    const int maxTextW = std::max(80, actPillX - textX - 10);
+    const std::string titleStr = renderer.truncatedText(UI_10_FONT_ID, displayName, maxTextW);
+    renderer.drawText(UI_10_FONT_ID, textX, y + (kFbRowH - ui10H) / 2, titleStr.c_str(), fg, EpdFontFamily::BOLD);
+  }
+
+  // --- 5. Bottom Pagination Footer ---
+  const int totalPages = (totalEntries + kFbRowsPerPage - 1) / kFbRowsPerPage;
+  const int curPage = (safeSel / kFbRowsPerPage) + 1;
+
+  if (totalPages > 1) {
+    constexpr int btnW = 112;
+    fbDrawNavPill(renderer, kFbMarginX, kFbFooterY, btnW, kFbFooterH, "< Prev", curPage > 1);
+    fbDrawNavPill(renderer, kFbMarginX + contentW - btnW, kFbFooterY, btnW, kFbFooterH, "Next >", curPage < totalPages);
+  }
+
+  char pageBuf[28];
+  if (totalPages > 1) {
+    snprintf(pageBuf, sizeof(pageBuf), "%d / %d (%d)", curPage, totalPages, totalEntries);
+  } else {
+    snprintf(pageBuf, sizeof(pageBuf), "%d %s", totalEntries, totalEntries == 1 ? "ITEM" : "ITEMS");
+  }
+  const int pgW = renderer.getTextWidth(SMALL_FONT_ID, pageBuf, EpdFontFamily::BOLD);
+  renderer.drawText(SMALL_FONT_ID, (pageWidth - pgW) / 2, kFbFooterY + (kFbFooterH - smallH) / 2, pageBuf, true,
+                    EpdFontFamily::BOLD);
+
+  renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+}
+#endif

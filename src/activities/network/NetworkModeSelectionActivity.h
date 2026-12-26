@@ -34,6 +34,11 @@ class NetworkModeSelectionActivity final : public UiListActivity {
   void onCancel();
 
  private:
+#if defined(FREEINK_DEVICE_METALIO_EINK4)
+  void loop() override;
+  void render(RenderLock&& lock) override;
+  void handleBeenderInput();
+#endif
   int listCount() const override;
   void buildScreen(UiScreen& screen) override;
   void activateIndex(int index) override;

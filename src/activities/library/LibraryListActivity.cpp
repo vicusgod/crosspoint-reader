@@ -1346,16 +1346,16 @@ void LibraryListActivity::renderBeenderLibrary() {
         if (!fullPath.empty()) progress = loadBookProgress(fullPath);
       }
 
-      // Left format badge (mini book silhouette)
+      // Left format badge (mini book silhouette with generous horizontal padding)
       const int badgeX = kMarginX + 14;
       const int badgeY = ry + (kRowH - 64) / 2;
-      const int badgeW = 46;
+      const int badgeW = 62;
       const int badgeH = 64;
       renderer.drawRect(badgeX, badgeY, badgeW, badgeH, 1, fg);
-      renderer.drawLine(badgeX + 7, badgeY, badgeX + 7, badgeY + badgeH - 1, 1, fg);
+      renderer.drawLine(badgeX + 6, badgeY, badgeX + 6, badgeY + badgeH - 1, 1, fg);
       const char* fmt = groupsCollapsed ? "GRP" : formatBadgeForPath(fileName);
       const int fmtW = renderer.getTextWidth(SMALL_FONT_ID, fmt, EpdFontFamily::BOLD);
-      renderer.drawText(SMALL_FONT_ID, badgeX + 7 + ((badgeW - 7) - fmtW) / 2, badgeY + (badgeH - smallH) / 2, fmt, fg,
+      renderer.drawText(SMALL_FONT_ID, badgeX + 6 + ((badgeW - 6) - fmtW) / 2, badgeY + (badgeH - smallH) / 2, fmt, fg,
                         EpdFontFamily::BOLD);
 
       // Text column
