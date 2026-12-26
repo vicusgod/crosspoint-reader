@@ -14,9 +14,15 @@
 #include <vector>
 
 #include "MappedInputManager.h"
+#include "SamTts.h"
 #include "activities/ActivityManager.h"
 #include "activities/util/KeyboardEntryActivity.h"
 #include "fontIds.h"
+
+#if defined(ARDUINO_ARCH_ESP32) && !defined(SIMULATOR_BUILD)
+#include <AudioManager.h>
+#include <esp_heap_caps.h>
+#endif
 
 #if defined(FREEINK_DEVICE_METALIO_EINK4)
 namespace {
@@ -211,12 +217,49 @@ void AiChatActivity::loop() {
   }
 
   if (voiceMode_) {
-    // Tapping the voice card cycles state and shows honest hardware notice.
+    // Tapping the voice card runs offline SamTts (16 kHz mono 16-bit PCM WAV).
     hit = mappedInput.colTouch(col, kMarginX, contentW, 1, kVoiceCardY, kVoiceCardY + kVoiceCardH, contentW);
     if (hit != MappedInputManager::RowTouch::None) {
       if (hit != MappedInputManager::RowTouch::Down) {
-        voiceState_ = static_cast<VoiceState>((static_cast<int>(voiceState_) + 1) % 4);
-        setStatus("I2S mic + 16 kHz WAV TTS require metalio_eink4 hardware.");
+        const char* phrase = "Hello from beender offline text to speech.";
+        for (int i = static_cast<int>(turnCount_) - 1; i >= 0; --i) {
+          if (!turns_[i].isUser && turns_[i].text[0] != '\0') {
+            phrase = turns_[i].text;
+            break;
+          }
+        }
+        voiceState_ = VoiceState::Speaking;
+        size_t wavLen = 0;
+#if defined(ARDUINO_ARCH_ESP32) && !defined(SIMULATOR_BUILD)
+        static uint8_t* sWavBuf = nullptr;
+        static freeink::AudioManager sAudio;
+        constexpr size_t kMaxWavBytes = 44 + 16000u * 10u * 2u;
+        if (!sWavBuf) {
+          sWavBuf = static_cast<uint8_t*>(heap_caps_malloc(kMaxWavBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        }
+        if (sWavBuf && SamTts::synthesizeToWav16k(phrase, sWavBuf, kMaxWavBytes, wavLen)) {
+          sAudio.stop();
+          if (sAudio.begin() && sAudio.playBuffer(sWavBuf, wavLen, false)) {
+            char msg[64] = {};
+            std::snprintf(msg, sizeof(msg), "Playing offline TTS (%.1fs WAV)",
+                          wavLen > 44 ? static_cast<double>(wavLen - 44) / 32000.0 : 0.0);
+            setStatus(msg);
+          } else {
+            setStatus("Offline WAV ready, speaker init failed.");
+          }
+        } else {
+          setStatus("Offline TTS synthesis failed (PSRAM/input).");
+        }
+#else
+        if (SamTts::synthesizeToWavFile16k(phrase, "/tmp/beender_sam_last.wav", wavLen)) {
+          char msg[64] = {};
+          std::snprintf(msg, sizeof(msg), "Offline WAV saved (%.1fs, 16 kHz)",
+                        wavLen > 44 ? static_cast<double>(wavLen - 44) / 32000.0 : 0.0);
+          setStatus(msg);
+        } else {
+          setStatus("Offline TTS synthesis failed.");
+        }
+#endif
         requestUpdate();
       }
       return;
@@ -517,8 +560,11 @@ void AiChatActivity::renderVoiceMode() {
                     EpdFontFamily::REGULAR);
 
   // Honest hardware note inside card
-  const auto noteLines = renderer.wrappedText(
-      SMALL_FONT_ID, "I2S mic + 16 kHz mono WAV TTS require metalio_eink4 hardware.", contentW - 56, 3);
+  const char* noteText = statusBanner_[0] != '\0'
+                             ? statusBanner_
+                             : "Tap orb to speak offline via SamTts (16 kHz WAV).";
+  const auto noteLines =
+      renderer.wrappedText(SMALL_FONT_ID, noteText, contentW - 56, 3);
   int ny = kVoiceCardY + kVoiceCardH - 86;
   for (const auto& line : noteLines) {
     const int lw = renderer.getTextWidth(SMALL_FONT_ID, line.c_str(), EpdFontFamily::REGULAR);
