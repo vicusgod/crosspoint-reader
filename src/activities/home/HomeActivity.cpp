@@ -31,6 +31,7 @@
 #include "OpdsServerStore.h"
 #include "RecentBooksStore.h"
 #if FREEINK_DEVICE_METALIO_EINK4
+#include "activities/reader/AiSheetActivity.h"
 #include "activities/stats/ReadingStatsActivity.h"
 #endif
 #include "clippings/ClippingsManager.h"
@@ -100,7 +101,7 @@ constexpr TileSpec kTiles[kGridPages][kTilesPerPage] = {
         {"Reader", BookIcon},
         {"Controls", Settings2Icon},
         {"General", BlocksIcon},
-        {"Lib Opts", LibraryIcon},
+        {"AI", BlocksIcon},
         {"Sleep", BookmarkIcon},
     },
 };
@@ -884,9 +885,15 @@ void HomeActivity::handleBeenderLoop() {
       case 13:
         activityManager.goToSettings(SettingsSection::General);
         break;
-      case 14:
-        activityManager.goToSettings(SettingsSection::Library);
+      case 14: {
+        auto ai = makeUniqueNoThrow<AiSheetActivity>(renderer, mappedInput, "", [] { activityManager.popActivity(); });
+        if (!ai) {
+          LOG_ERR("HOME", "OOM: AiSheetActivity");
+          break;
+        }
+        activityManager.pushActivity(std::move(ai));
         break;
+      }
       case 15:
         activityManager.goToSleep(false);
         break;

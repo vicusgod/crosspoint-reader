@@ -13,6 +13,11 @@
 #include "components/UITheme.h"
 #include "util/PluginEvents.h"
 #include "util/SlideSwitch.h"
+#if defined(FREEINK_DEVICE_METALIO_EINK4)
+#include <Memory.h>
+
+#include "activities/reader/AiSheetActivity.h"
+#endif
 
 namespace fui = freeink::ui;
 
@@ -56,7 +61,15 @@ void EpubReaderMenuActivity::onExit() {
 void EpubReaderMenuActivity::buildMenuRowItems() {
   for (size_t i = 0; i < menuItems.size() && i < MAX_MENU_ITEMS; i++) {
     fui::ListItem item;
+#if defined(FREEINK_DEVICE_METALIO_EINK4)
+    if (menuItems[i].action == MenuAction::AI_ASSISTANT) {
+      item.label = "AI (Translate / Summarize)";
+    } else {
+      item.label = I18N.get(menuItems[i].labelId);
+    }
+#else
     item.label = I18N.get(menuItems[i].labelId);
+#endif
     item.actionValue = static_cast<int16_t>(i);
     menuRowItems[i] = item;
   }
@@ -75,6 +88,9 @@ void EpubReaderMenuActivity::buildMenuItems(std::vector<MenuItem>& items, const 
   }
   items.push_back({MenuAction::TOGGLE_BOOKMARK, StrId::STR_TOGGLE_BOOKMARK});
   items.push_back({MenuAction::SAVE_CLIPPING, StrId::STR_SAVE_CLIPPING});
+#if defined(FREEINK_DEVICE_METALIO_EINK4)
+  items.push_back({MenuAction::AI_ASSISTANT, StrId::STR_SAVE_CLIPPING});
+#endif
   if (hasClippings) {
     items.push_back({MenuAction::VIEW_CLIPPINGS, StrId::STR_VIEW_CLIPPINGS});
   }
@@ -183,6 +199,17 @@ void EpubReaderMenuActivity::activateIndex(const int index) {
     requestUpdate();
     return;
   }
+
+#if defined(FREEINK_DEVICE_METALIO_EINK4)
+  if (selectedAction == MenuAction::AI_ASSISTANT) {
+    auto sheet =
+        makeUniqueNoThrow<AiSheetActivity>(renderer, mappedInput, "", [] { activityManager.popActivity(); });
+    if (sheet) {
+      activityManager.pushActivity(std::move(sheet));
+    }
+    return;
+  }
+#endif
 
   setResult(MenuResult{static_cast<int>(selectedAction), pendingOrientation, selectedPageTurnOption});
   finish();
